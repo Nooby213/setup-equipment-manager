@@ -1,0 +1,132 @@
+import uuid
+from datetime import date, datetime
+
+from sqlalchemy import JSON, Date, DateTime, ForeignKey, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+# 시각은 모두 설정된 시간대(기본 Asia/Seoul)의 현지 시각으로 저장한다.
+# 보고서가 '그날' 기준이라 날짜 비교를 단순하게 하기 위함이다.
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    username: Mapped[str] = mapped_column(String(50), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(200))
+
+
+class LoginSession(Base):
+    __tablename__ = "sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class Equipment(Base):
+    __tablename__ = "equipments"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    position: Mapped[int] = mapped_column(default=0)
+    units: Mapped[list["Unit"]] = relationship(
+        back_populates="equipment", order_by="Unit.number", passive_deletes=True
+    )
+    template: Mapped[list["Item"]] = relationship(order_by="Item.position", viewonly=True)
+
+
+class Unit(Base):
+    __tablename__ = "units"
+    __table_args__ = (UniqueConstraint("equipment_id", "number"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    equipment_id: Mapped[str] = mapped_column(ForeignKey("equipments.id", ondelete="CASCADE"))
+    number: Mapped[int]
+    updated_at: Mapped[datetime] = mapped_column(DateTime)
+    equipment: Mapped[Equipment] = relationship(back_populates="units")
+    items: Mapped[list["Item"]] = relationship(order_by="Item.position", viewonly=True)
+    issues: Mapped[list["Issue"]] = relationship(back_populates="unit", passive_deletes=True)
+
+
+class Item(Base):
+    """체크리스트 항목. unit_id가 있으면 호기 항목, equipment_id가 있으면 설비 템플릿 항목."""
+
+    __tablename__ = "items"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    unit_id: Mapped[str | None] = mapped_column(
+        ForeignKey("units.id", ondelete="CASCADE"), index=True
+    )
+    equipment_id: Mapped[str | None] = mapped_column(
+        ForeignKey("equipments.id", ondelete="CASCADE"), index=True
+    )
+    parent_id: Mapped[str | None] = mapped_column(
+        ForeignKey("items.id", ondelete="CASCADE"), index=True
+    )
+    position: Mapped[int] = mapped_column(default=0)
+    name: Mapped[str] = mapped_column(String(200))
+    # 최하위 항목에서만 의미가 있다. 상위 항목의 상태는 tree.py에서 계산한다.
+    state: Mapped[str] = mapped_column(String(10), default="None")
+    state_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class Issue(Base):
+    __tablename__ = "issues"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    unit_id: Mapped[str] = mapped_column(ForeignKey("units.id", ondelete="CASCADE"), index=True)
+    # 항목이 삭제돼도 기록은 남아야 하므로 외래 키를 걸지 않고 이름을 같이 저장한다.
+    item_id: Mapped[str | None] = mapped_column(String(36))
+    item_name: Mapped[str] = mapped_column(String(500), default="")
+    occurred_on: Mapped[date] = mapped_column(Date, index=True)
+    symptom: Mapped[str] = mapped_column(Text)
+    cause: Mapped[str] = mapped_column(Text, default="")
+    action: Mapped[str] = mapped_column(Text, default="")
+    resolved: Mapped[bool] = mapped_column(default=False)
+    resolved_on: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+    unit: Mapped[Unit] = relationship(back_populates="issues")
+    photos: Mapped[list["Photo"]] = relationship(order_by="Photo.position", passive_deletes=True)
+
+
+class Photo(Base):
+    __tablename__ = "photos"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    issue_id: Mapped[str] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(default=0)
+    # WPF에서 가져온 기록은 사진 파일이 나중에 올라오므로 그 전까지 stored=False다.
+    source_name: Mapped[str] = mapped_column(String(300), default="", index=True)
+    stored: Mapped[bool] = mapped_column(default=True)
+
+
+class PhotoFile(Base):
+    """사진 내용. 배포 서버의 디스크는 재시작하면 지워지므로 DB에 넣는다."""
+
+    __tablename__ = "photo_files"
+    photo_id: Mapped[str] = mapped_column(
+        ForeignKey("photos.id", ondelete="CASCADE"), primary_key=True
+    )
+    thumb: Mapped[bool] = mapped_column(primary_key=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class WorkLog(Base):
+    __tablename__ = "work_logs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    date: Mapped[date] = mapped_column(Date, index=True)
+    equipment_id: Mapped[str] = mapped_column(ForeignKey("equipments.id", ondelete="CASCADE"))
+    category: Mapped[str] = mapped_column(String(50))
+    units: Mapped[list[int]] = mapped_column(JSON, default=list)
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class DayInfo(Base):
+    __tablename__ = "day_infos"
+    date: Mapped[date] = mapped_column(Date, primary_key=True)
+    start: Mapped[str] = mapped_column(String(5), default="08:00")
+    end: Mapped[str] = mapped_column(String(5), default="18:00")
+    edited_report: Mapped[str | None] = mapped_column(Text)

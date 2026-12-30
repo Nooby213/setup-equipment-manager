@@ -1,0 +1,182 @@
+import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
+
+export type State = 'None' | 'Doing' | 'Done';
+export type Status = State | 'Issue';
+
+export interface ItemNode {
+  id: string;
+  name: string;
+  /** 하위 항목에서 계산한 작업 상태 */
+  state: State;
+  /** 미해결 문제까지 반영한 표시 상태 */
+  status: Status;
+  done: number;
+  total: number;
+  children: ItemNode[];
+}
+
+export interface UnitSummary {
+  id: string;
+  number: number;
+  status: Status;
+  done: number;
+  total: number;
+  open_issues: number;
+  updated_at: string;
+}
+
+export interface Equipment {
+  id: string;
+  name: string;
+  has_template: boolean;
+  units: UnitSummary[];
+}
+
+export interface Issue {
+  id: string;
+  item_id: string | null;
+  item_name: string;
+  occurred_on: string;
+  symptom: string;
+  cause: string;
+  action: string;
+  resolved: boolean;
+  resolved_on: string | null;
+  photos: { id: string; stored: boolean }[];
+}
+
+export interface Unit extends UnitSummary {
+  equipment_id: string;
+  equipment_name: string;
+  items: ItemNode[];
+  issues: Issue[];
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  items: ItemNode[];
+  /** 호기에 빠져 있는 템플릿 항목 수 */
+  missing: number;
+  unit_count: number;
+}
+
+export interface WorkLog {
+  id: string;
+  equipment_id: string;
+  category: string;
+  units: string;
+  text: string;
+}
+
+export interface Report {
+  date: string;
+  start: string;
+  end: string;
+  edited: boolean;
+  text: string;
+  logs: WorkLog[];
+}
+
+export interface Owner {
+  type: 'unit' | 'template';
+  id: string;
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+// 화면 밖(fetch)에서 바뀌는 연결/로그인 상태를 App에 알린다.
+export const connection = new EventTarget();
+const notify = (name: 'online' | 'offline' | 'unauthorized') =>
+  connection.dispatchEvent(new Event(name));
+
+function message(detail: unknown, status: number): string {
+  if (typeof detail === 'string') return detail;
+  if (status === 422) return '입력한 내용을 확인하세요.';
+  return `처리하지 못했습니다. (${status})`;
+}
+
+export async function api<T = void>(method: string, path: string, body?: unknown): Promise<T> {
+  const isForm = body instanceof FormData;
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
+      method,
+      headers: body && !isForm ? { 'Content-Type': 'application/json' } : undefined,
+      body: isForm ? body : body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    notify('offline');
+    throw new ApiError('서버에 연결할 수 없습니다. 잠시 뒤 다시 시도하세요.', 0);
+  }
+  notify('online');
+  if (response.status === 401) notify('unauthorized');
+  if (response.status === 204) return undefined as T;
+  const data = await response.json().catch(() => null);
+  if (!response.ok) throw new ApiError(message(data?.detail, response.status), response.status);
+  return data as T;
+}
+
+export function fileForm(file: Blob, name: string): FormData {
+  const form = new FormData();
+  form.append('file', file, name);
+  return form;
+}
+
+// PC와 폰에서 같이 열어 두어도 맞춰지도록 주기적으로, 그리고 화면으로 돌아올 때 다시 읽는다.
+// 더 자주 읽으면 Neon 무료 사용량(전송량)을 빨리 쓴다.
+const LIVE = { refetchInterval: 30_000 };
+
+export const equipmentsQuery = queryOptions({
+  queryKey: ['equipments'],
+  queryFn: () => api<Equipment[]>('GET', '/equipments'),
+  ...LIVE,
+});
+export const unitQuery = (id: string) =>
+  queryOptions({
+    queryKey: ['unit', id],
+    queryFn: () => api<Unit>('GET', `/units/${id}`),
+    ...LIVE,
+  });
+export const templateQuery = (id: string) =>
+  queryOptions({
+    queryKey: ['template', id],
+    queryFn: () => api<Template>('GET', `/equipments/${id}/template`),
+  });
+export const reportQuery = (date: string) =>
+  queryOptions({
+    queryKey: ['report', date],
+    queryFn: () => api<Report>('GET', `/reports/${date}`),
+  });
+
+/** 저장한 뒤 모든 화면 데이터를 다시 읽는 일반 변경 */
+export function useAction<V, R = unknown>(run: (v: V) => Promise<R>) {
+  const client = useQueryClient();
+  return useMutation({ mutationFn: run, onSettled: () => client.invalidateQueries() });
+}
+
+/** 항목 변경. 응답으로 온 전체 내용을 바로 반영하고, 순서가 뒤바뀌지 않게 하나씩 보낸다. */
+export function useOwnerAction(owner: Owner) {
+  const client = useQueryClient();
+  const key = [owner.type, owner.id];
+  return useMutation({
+    scope: { id: key.join('-') },
+    mutationFn: async (v: { method: string; path: string; body?: unknown }) => {
+      await client.cancelQueries({ queryKey: key });
+      return api<Unit | Template>(v.method, v.path, v.body);
+    },
+    onSuccess: (data) => client.setQueryData(key, data),
+    onError: () => client.invalidateQueries({ queryKey: key }),
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: ['equipments'] });
+      void client.invalidateQueries({ queryKey: ['report'] });
+    },
+  });
+}

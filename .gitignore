@@ -1,0 +1,12 @@
+# 실제 설비 데이터와 사진은 저장소에 올리지 않는다
+/data/
+backend/data/
+*.db
+*.db-*
+data.json
+.env
+__pycache__/
+.venv/
+.pytest_cache/
+node_modules/
+frontend/dist/

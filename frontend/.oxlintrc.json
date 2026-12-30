@@ -1,0 +1,7 @@
+{
+  "plugins": ["react", "typescript", "jsx-a11y"],
+  "rules": {
+    "jsx-a11y/prefer-tag-over-role": "off",
+    "jsx-a11y/control-has-associated-label": "off",
+    "react/rules-of-hooks": "error", "react/exhaustive-deps": "warn" }
+}

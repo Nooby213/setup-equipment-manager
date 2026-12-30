@@ -1,0 +1,16 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: checkboard
+    runtime: docker
+    plan: free
+    region: singapore # 만든 뒤에는 바꿀 수 없다. Neon 프로젝트와 가까운 곳이 빠르다.
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - key: DATABASE_URL # Neon의 Connect 화면에서 복사한 postgresql://... 주소
+        sync: false
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD # 10자 이상
+        sync: false

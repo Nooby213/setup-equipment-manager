@@ -1,0 +1,109 @@
+from datetime import datetime
+
+
+def names(nodes):
+    return [(n["name"], names(n["children"])) for n in nodes]
+
+
+def test_units_clone_structure_without_state(h, eq):
+    [u2] = h.units(eq, "2")
+    h.state(u2, "로봇")
+    ids = h.units(eq, "6~8", {"type": "unit", "id": u2})
+    assert len(ids) == 3
+    unit = h.unit(ids[0])
+    assert names(unit["items"]) == [("로봇", []), ("프린터", [("얼라인", []), ("REWIND", [])])]
+    assert (unit["done"], unit["total"], unit["status"]) == (0, 3, "None")
+
+
+def test_duplicate_unit_is_rejected(h, eq, client):
+    h.units(eq, "2~3")
+    r = client.post(
+        f"/api/equipments/{eq}/units",
+        json={"numbers": "3~4", "source": {"type": "template", "id": eq}},
+    )
+    assert r.status_code == 409 and "3호기" in r.json()["detail"]
+    assert len(client.get("/api/equipments").json()[0]["units"]) == 2
+
+
+def test_parent_check_and_partial_state(h, eq):
+    [u] = h.units(eq, "1")
+    h.state(u, "프린터/얼라인")
+    parent = h.item(u, "프린터")
+    assert (parent["state"], parent["done"], parent["total"]) == ("Doing", 1, 2)
+    assert h.state(u, "프린터")["done"] == 2
+    assert h.item(u, "프린터")["state"] == "Done"
+    # 상위 항목을 '진행 중'으로 바꿔도 끝난 하위 항목은 그대로다
+    assert h.state(u, "프린터", "Doing")["done"] == 2
+    assert h.state(u, "프린터", "None")["status"] == "None"
+
+
+def test_completion_time_is_kept_when_done_again(h, eq, clock):
+    [u] = h.units(eq, "1")
+    h.state(u, "로봇")
+    clock.now = datetime(2026, 12, 29, 9, 0)
+    h.state(u, "로봇")
+    assert "로봇 완료" in h.report("2026-12-28")
+    assert "로봇" not in h.report("2026-12-29")
+
+
+def test_new_child_makes_done_item_undone(h, eq):
+    [u] = h.units(eq, "1")
+    h.state(u, "로봇")
+    h.add("unit", u, "축 1, 축 (A, B)", h.item(u, "로봇")["id"])
+    robot = h.item(u, "로봇")
+    assert robot["state"] == "None"
+    assert [c["name"] for c in robot["children"]] == ["축 1", "축 (A, B)"]
+
+
+def test_move_rename_delete(h, eq, client):
+    [u] = h.units(eq, "1")
+    client.post(f"/api/items/{h.item(u, '프린터')['id']}/move", json={"direction": -1})
+    client.patch(f"/api/items/{h.item(u, '로봇')['id']}", json={"name": "로봇2"})
+    assert [i["name"] for i in h.unit(u)["items"]] == ["프린터", "로봇2"]
+    r = client.delete(f"/api/items/{h.item(u, '프린터')['id']}")
+    assert r.json()["total"] == 1
+
+
+def test_apply_template_adds_only_missing(h, eq, client):
+    [u] = h.units(eq, "1")
+    h.state(u, "로봇")
+    h.state(u, "프린터/얼라인")
+    template = client.get(f"/api/equipments/{eq}/template").json()
+    h.add("template", eq, "리본", template["items"][1]["id"])
+    view = h.add("template", eq, "QC")
+    client.post(f"/api/items/{view['items'][2]['id']}/move", json={"direction": -1})
+    client.delete(f"/api/items/{template['items'][0]['id']}")  # 삭제는 호기에 반영되지 않는다
+    assert client.get(f"/api/equipments/{eq}/template").json()["missing"] == 2
+
+    assert client.post(f"/api/equipments/{eq}/template/apply").json() == {"added": 2}
+    unit = h.unit(u)
+    assert names(unit["items"]) == [
+        ("QC", []),
+        ("로봇", []),
+        ("프린터", [("얼라인", []), ("REWIND", []), ("리본", [])]),
+    ]
+    assert unit["done"] == 2
+    assert client.post(f"/api/equipments/{eq}/template/apply").json() == {"added": 0}
+
+
+def test_replace_template_from_unit(h, eq, client):
+    [u] = h.units(eq, "1")
+    other = h.equipment("설비B")
+    h.add("template", other, "옛 항목")
+    r = client.put(f"/api/equipments/{other}/template", json={"type": "unit", "id": u})
+    assert [i["name"] for i in r.json()["items"]] == ["로봇", "프린터"]
+
+
+def test_renumber_and_delete(h, eq, client):
+    a, b = h.units(eq, "1~2")
+    assert client.patch(f"/api/units/{a}", json={"number": 2}).status_code == 409
+    assert client.patch(f"/api/units/{a}", json={"number": 5}).status_code == 204
+    assert client.delete(f"/api/units/{b}").status_code == 204
+    assert client.delete(f"/api/equipments/{eq}").status_code == 204
+    assert client.get("/api/equipments").json() == []
+    assert client.get(f"/api/units/{a}").status_code == 404
+
+
+def test_equipment_name_is_unique(h, client):
+    h.equipment("Line")
+    assert client.post("/api/equipments", json={"name": "LINE"}).status_code == 409
