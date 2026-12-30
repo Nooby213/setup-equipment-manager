@@ -1,5 +1,9 @@
 from datetime import datetime
 
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+
 
 def names(nodes):
     return [(n["name"], names(n["children"])) for n in nodes]
@@ -107,3 +111,15 @@ def test_renumber_and_delete(h, eq, client):
 def test_equipment_name_is_unique(h, client):
     h.equipment("Line")
     assert client.post("/api/equipments", json={"name": "LINE"}).status_code == 409
+
+
+def test_data_survives_restart(h, eq, client):
+    """서버가 다시 시작돼도(재배포, 쉬었다 깨어남) 설비, 템플릿, 체크가 그대로여야 한다."""
+    [u] = h.units(eq, "1")
+    h.state(u, "로봇")
+    before = client.get("/api/equipments").json(), h.unit(u)
+    template = client.get(f"/api/equipments/{eq}/template").json()
+    app = create_app(client.app.state.settings)
+    with TestClient(app, cookies=dict(client.cookies)) as again:
+        assert (again.get("/api/equipments").json(), again.get(f"/api/units/{u}").json()) == before
+        assert again.get(f"/api/equipments/{eq}/template").json() == template
