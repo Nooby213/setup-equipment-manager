@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import {
@@ -73,7 +73,7 @@ export function Workspace() {
       </section>
 
       <section className="pane checklist" aria-label="체크리스트">
-        {dueOpen && u && <DueForm unit={u} onClose={() => setDueOpen(false)} />}
+        {dueOpen && u && <DueForm units={[u]} onClose={() => setDueOpen(false)} />}
         {!unitId && <p className="empty">아직 호기가 없습니다.</p>}
         {unitId && !u && <p className="empty">{unit.error?.message ?? '불러오는 중...'}</p>}
         {u && (
@@ -178,18 +178,29 @@ function Due({ unit }: { unit: UnitSummary }) {
   return <span className={`badge s-${tone}`}>{text}</span>;
 }
 
-function DueForm({ unit, onClose }: { unit: UnitSummary; onClose: () => void }) {
-  const [due, setDue] = useState(unit.due_on ?? '');
-  const save = useAction((due_on: string | null) => api('PATCH', `/units/${unit.id}`, { due_on }));
+const unitNames = (units: UnitSummary[]) => `${units.map((u) => u.number).join(', ')}호기`;
+
+function DueForm(props: { units: UnitSummary[]; onClose: () => void; onSaved?: () => void }) {
+  const { units, onClose } = props;
+  const first = units[0]?.due_on ?? '';
+  const [due, setDue] = useState(units.every((u) => u.due_on === first) ? first : '');
+  const save = useAction((due_on: string | null) =>
+    api('PATCH', '/units', { ids: units.map((u) => u.id), due_on }),
+  );
+  const onSuccess = () => {
+    onClose();
+    props.onSaved?.();
+  };
   return (
     <Modal onClose={onClose} label="마감일 지정">
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate(due, { onSuccess: onClose });
+          save.mutate(due, { onSuccess });
         }}
       >
-        <h2>{unit.number}호기 마감일</h2>
+        <h2>{units.length > 1 ? `호기 ${units.length}개 마감일` : `${unitNames(units)} 마감일`}</h2>
+        {units.length > 1 && <p className="muted">{unitNames(units)}</p>}
         <label>
           마감일
           <input type="date" required value={due} onChange={(e) => setDue(e.target.value)} />
@@ -198,12 +209,12 @@ function DueForm({ unit, onClose }: { unit: UnitSummary; onClose: () => void }) 
           {save.error?.message}
         </p>
         <div className="actions">
-          {unit.due_on ? (
+          {units.some((u) => u.due_on) ? (
             <button
               type="button"
               className="btn danger-text"
               disabled={save.isPending}
-              onClick={() => save.mutate(null, { onSuccess: onClose })}
+              onClick={() => save.mutate(null, { onSuccess })}
             >
               마감일 지우기
             </button>
@@ -243,10 +254,14 @@ function UnitList(props: {
   const canEdit = useCanEdit();
   const navigate = useNavigate();
   const [adding, setAdding] = useState<Owner | null>(null);
-  const [due, setDue] = useState<UnitSummary | null>(null);
-  const act = useAction((v: { method: string; id: string; body?: unknown }) =>
-    api(v.method, `/units/${v.id}`, v.body),
+  const [due, setDue] = useState<UnitSummary[] | null>(null);
+  /** 여러 개 선택 중이면 고른 호기의 id */
+  const [picked, setPicked] = useState<ReadonlySet<string> | null>(null);
+  const client = useQueryClient();
+  const patch = useAction((v: { id: string; number: number }) =>
+    api('PATCH', `/units/${v.id}`, { number: v.number }),
   );
+  const del = useAction((ids: string[]) => api('POST', '/units/delete', { ids }));
 
   if (!eq)
     return (
@@ -265,17 +280,36 @@ function UnitList(props: {
     });
     if (!text) return;
     if (!/^\d{1,4}$/.test(text)) return ui.toast('1 이상의 숫자를 입력하세요.');
-    act.mutate({ method: 'PATCH', id: u.id, body: { number: Number(text) } }, { onError: ui.fail });
+    patch.mutate({ id: u.id, number: Number(text) }, { onError: ui.fail });
   };
-  const remove = async (u: UnitSummary) => {
+  const remove = async (units: UnitSummary[]) => {
+    const many = units.length > 1;
     const ok = await ui.confirm({
-      title: '호기 삭제',
-      message: `${u.number}호기를 삭제할까요?\n체크리스트, 문제 기록, 첨부 사진이 모두 삭제되며 되돌릴 수 없습니다.`,
-      ok: '삭제',
+      title: many ? `호기 ${units.length}개 삭제` : '호기 삭제',
+      message: `${unitNames(units)}를 삭제할까요?\n체크리스트, 문제 기록, 첨부 사진이 모두 삭제되며 되돌릴 수 없습니다.`,
+      ok: many ? `${units.length}개 삭제` : '삭제',
       danger: true,
     });
     if (!ok) return;
-    act.mutate({ method: 'DELETE', id: u.id }, { onError: ui.fail });
+    const ids = new Set(units.map((u) => u.id));
+    del.mutate([...ids], {
+      onError: ui.fail,
+      onSuccess: () => {
+        // 목록을 다시 읽기 전에 지운 호기로 이동하지 않도록 바로 뺀다.
+        client.setQueryData(equipmentsQuery.queryKey, (old) =>
+          old?.map((e) => ({ ...e, units: e.units.filter((u) => !ids.has(u.id)) })),
+        );
+        setPicked(null);
+        ui.toast(`${unitNames(units)}를 삭제했습니다.`);
+        if (current && ids.has(current)) void navigate('/', { replace: true });
+      },
+    });
+  };
+  const chosen = eq.units.filter((u) => picked?.has(u.id));
+  const toggle = (id: string) => {
+    const next = new Set(picked);
+    if (!next.delete(id)) next.add(id);
+    setPicked(next);
   };
 
   return (
@@ -285,7 +319,10 @@ function UnitList(props: {
           className="grow"
           aria-label="설비 선택"
           value={eq.id}
-          onChange={(e) => props.onPick(e.target.value)}
+          onChange={(e) => {
+            setPicked(null);
+            props.onPick(e.target.value);
+          }}
         >
           {list.map((e) => (
             <option key={e.id} value={e.id}>
@@ -293,7 +330,7 @@ function UnitList(props: {
             </option>
           ))}
         </select>
-        {canEdit && (
+        {canEdit && !picked && (
           <button
             type="button"
             className="btn primary"
@@ -306,55 +343,110 @@ function UnitList(props: {
           </button>
         )}
       </div>
-      {eq.units.length === 0 && <p className="empty">아직 호기가 없습니다.</p>}
-      <ul className="cards">
-        {eq.units.map((u) => (
-          <li key={u.id} className={u.id === current ? 'card unit current' : 'card unit'}>
-            <Link to={`/units/${u.id}`} aria-current={u.id === current ? 'page' : undefined}>
-              <div className="row">
-                <b className="grow">{u.number}호기</b>
-                <Badge status={u.status} />
-                <b className="percent">{percent(u)}%</b>
-              </div>
-              <Bar x={u} />
-              <div className="muted">
-                {u.done} / {u.total} 완료
-                {u.open_issues > 0 && ` · 미해결 문제 ${u.open_issues}건`}
-              </div>
-              {u.due_on && (
-                <div className="row muted">
-                  <span className="grow">마감 {u.due_on.slice(5).replace('-', '/')}</span>
-                  <Due unit={u} />
-                </div>
-              )}
-            </Link>
+      {canEdit && !picked && eq.units.length > 1 && (
+        <button type="button" className="btn small" onClick={() => setPicked(new Set())}>
+          여러 개 선택
+        </button>
+      )}
+      {picked && (
+        <div className="card pick-bar" role="group" aria-label="선택한 호기 작업">
+          <div className="row">
+            <label className="inline grow">
+              <input
+                type="checkbox"
+                checked={eq.units.length > 0 && chosen.length === eq.units.length}
+                ref={(el) => {
+                  if (el) el.indeterminate = chosen.length > 0 && chosen.length < eq.units.length;
+                }}
+                onChange={(e) =>
+                  setPicked(new Set(e.target.checked ? eq.units.map((u) => u.id) : []))
+                }
+              />
+              {chosen.length ? `${chosen.length}개 선택` : '전체 선택'}
+            </label>
+            <button type="button" className="btn small" onClick={() => setPicked(null)}>
+              취소
+            </button>
+          </div>
+          <div className="row">
             <button
               type="button"
-              className="tap more"
-              hidden={!canEdit}
-              aria-label={`${u.number}호기 메뉴`}
-              onClick={(e) =>
-                ui.menu(
-                  `${u.number}호기`,
-                  [
-                    {
-                      text: '이 호기를 복제해 추가',
-                      run: () => setAdding({ type: 'unit', id: u.id }),
-                    },
-                    { text: u.due_on ? '마감일 변경' : '마감일 지정', run: () => setDue(u) },
-                    { text: '호기 번호 변경', run: () => renumber(u) },
-                    { text: '삭제', danger: true, run: () => remove(u) },
-                  ],
-                  e.currentTarget.getBoundingClientRect(),
-                )
-              }
+              className="btn small grow"
+              disabled={!chosen.length}
+              onClick={() => setDue(chosen)}
             >
-              ⋯
+              마감일 변경
             </button>
-          </li>
-        ))}
+            <button
+              type="button"
+              className="btn small grow danger-text"
+              disabled={!chosen.length || del.isPending}
+              onClick={() => remove(chosen)}
+            >
+              삭제
+            </button>
+          </div>
+        </div>
+      )}
+      {eq.units.length === 0 && <p className="empty">아직 호기가 없습니다.</p>}
+      <ul className="cards">
+        {eq.units.map((u) =>
+          picked ? (
+            <li key={u.id} className={picked.has(u.id) ? 'card unit picked' : 'card unit'}>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  aria-label={`${u.number}호기 선택`}
+                  checked={picked.has(u.id)}
+                  onChange={() => toggle(u.id)}
+                />
+                <div className="grow unit-body">
+                  <UnitBody unit={u} />
+                </div>
+              </label>
+            </li>
+          ) : (
+            <li key={u.id} className={u.id === current ? 'card unit current' : 'card unit'}>
+              <Link to={`/units/${u.id}`} aria-current={u.id === current ? 'page' : undefined}>
+                <UnitBody unit={u} />
+              </Link>
+              <button
+                type="button"
+                className="tap more"
+                hidden={!canEdit}
+                aria-label={`${u.number}호기 메뉴`}
+                onClick={(e) =>
+                  ui.menu(
+                    `${u.number}호기`,
+                    [
+                      {
+                        text: '이 호기를 복제해 추가',
+                        run: () => setAdding({ type: 'unit', id: u.id }),
+                      },
+                      { text: u.due_on ? '마감일 변경' : '마감일 지정', run: () => setDue([u]) },
+                      { text: '호기 번호 변경', run: () => renumber(u) },
+                      { text: '삭제', danger: true, run: () => remove([u]) },
+                    ],
+                    e.currentTarget.getBoundingClientRect(),
+                  )
+                }
+              >
+                ⋯
+              </button>
+            </li>
+          ),
+        )}
       </ul>
-      {due && <DueForm unit={due} onClose={() => setDue(null)} />}
+      {due && (
+        <DueForm
+          units={due}
+          onClose={() => setDue(null)}
+          onSaved={() => {
+            setPicked(null);
+            if (due.length > 1) ui.toast(`호기 ${due.length}개의 마감일을 바꿨습니다.`);
+          }}
+        />
+      )}
       {adding && (
         <AddUnits
           eq={eq}
@@ -368,6 +460,27 @@ function UnitList(props: {
     </>
   );
 }
+
+const UnitBody = ({ unit: u }: { unit: UnitSummary }) => (
+  <>
+    <div className="row">
+      <b className="grow">{u.number}호기</b>
+      <Badge status={u.status} />
+      <b className="percent">{percent(u)}%</b>
+    </div>
+    <Bar x={u} />
+    <div className="muted">
+      {u.done} / {u.total} 완료
+      {u.open_issues > 0 && ` · 미해결 문제 ${u.open_issues}건`}
+    </div>
+    {u.due_on && (
+      <div className="row muted">
+        <span className="grow">마감 {u.due_on.slice(5).replace('-', '/')}</span>
+        <Due unit={u} />
+      </div>
+    )}
+  </>
+);
 
 function AddUnits(props: { eq: Equipment; source: Owner; onClose: (addedId?: string) => void }) {
   const { eq } = props;

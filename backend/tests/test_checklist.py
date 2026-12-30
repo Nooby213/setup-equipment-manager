@@ -61,11 +61,37 @@ def test_new_child_makes_done_item_undone(h, eq):
 
 def test_move_rename_delete(h, eq, client):
     [u] = h.units(eq, "1")
-    client.post(f"/api/items/{h.item(u, '프린터')['id']}/move", json={"direction": -1})
+    robot, printer = h.item(u, "로봇")["id"], h.item(u, "프린터")["id"]
+    client.post(f"/api/items/{printer}/move", json={"before_id": robot})
     client.patch(f"/api/items/{h.item(u, '로봇')['id']}", json={"name": "로봇2"})
     assert [i["name"] for i in h.unit(u)["items"]] == ["프린터", "로봇2"]
     r = client.delete(f"/api/items/{h.item(u, '프린터')['id']}")
     assert r.json()["total"] == 1
+
+
+def test_move_item_to_any_position(h, eq, client):
+    [u] = h.units(eq, "1")
+    h.add("unit", u, "리본, QC")
+    h.state(u, "로봇")
+    ids = {i["name"]: i["id"] for i in h.unit(u)["items"]}
+
+    def move(name, before):
+        return client.post(f"/api/items/{ids[name]}/move", json={"before_id": before})
+
+    def order():
+        return [i["name"] for i in h.unit(u)["items"]]
+
+    assert move("QC", ids["로봇"]).status_code == 200
+    assert order() == ["QC", "로봇", "프린터", "리본"]
+    assert move("QC", ids["리본"]).status_code == 200
+    assert order() == ["로봇", "프린터", "QC", "리본"]
+    assert move("로봇", None).status_code == 200
+    assert order() == ["프린터", "QC", "리본", "로봇"]
+    assert h.item(u, "로봇")["state"] == "Done"
+    # 다른 상위 항목 안이나 자기 자신의 앞으로는 옮기지 않는다
+    assert move("QC", h.item(u, "프린터/얼라인")["id"]).status_code == 409
+    assert move("QC", ids["QC"]).status_code == 409
+    assert order() == ["프린터", "QC", "리본", "로봇"]
 
 
 def test_apply_template_adds_only_missing(h, eq, client):
@@ -75,7 +101,8 @@ def test_apply_template_adds_only_missing(h, eq, client):
     template = client.get(f"/api/equipments/{eq}/template").json()
     h.add("template", eq, "리본", template["items"][1]["id"])
     view = h.add("template", eq, "QC")
-    client.post(f"/api/items/{view['items'][2]['id']}/move", json={"direction": -1})
+    printer, qc = view["items"][1]["id"], view["items"][2]["id"]
+    client.post(f"/api/items/{qc}/move", json={"before_id": printer})
     client.delete(f"/api/items/{template['items'][0]['id']}")  # 삭제는 호기에 반영되지 않는다
     assert client.get(f"/api/equipments/{eq}/template").json()["missing"] == 2
 
@@ -145,3 +172,27 @@ def test_unit_due_date(h, eq):
         json={"numbers": "5~6", "source": {"type": "unit", "id": first}, "due_on": "2027-02-01"},
     )
     assert [h.unit(i)["due_on"] for i in r.json()["ids"]] == ["2027-02-01"] * 2
+
+
+def test_change_and_delete_many_units(h, eq, client):
+    a, b, c = h.units(eq, "1~3")
+    h.state(a, "로봇")
+    issue = {"occurred_on": "2026-12-28", "symptom": "알람"}
+    issue_id = "00000000-0000-4000-8000-000000000001"
+    assert client.put(f"/api/units/{a}/issues/{issue_id}", json=issue).status_code < 300
+
+    r = client.patch("/api/units", json={"ids": [a, b], "due_on": "2027-01-15"})
+    assert r.json() == {"count": 2}
+    assert [h.unit(i)["due_on"] for i in (a, b, c)] == ["2027-01-15", "2027-01-15", None]
+    # 마감일을 빠뜨린 요청이 마감일을 지우면 안 된다
+    assert client.patch("/api/units", json={"ids": [a]}).status_code == 422
+    client.patch("/api/units", json={"ids": [a], "due_on": None})
+    assert [h.unit(i)["due_on"] for i in (a, b)] == [None, "2027-01-15"]
+
+    assert client.post("/api/units/delete", json={"ids": []}).status_code == 422
+    assert client.delete(f"/api/units/{b}").status_code == 204
+    # 다른 사람이 먼저 지운 호기가 섞여 있어도 나머지는 지운다
+    assert client.post("/api/units/delete", json={"ids": [a, b]}).json() == {"count": 1}
+    assert [u["id"] for u in client.get("/api/equipments").json()[0]["units"]] == [c]
+    assert h.unit(c)["total"] == 3
+    assert client.get(f"/api/units/{a}").status_code == 404

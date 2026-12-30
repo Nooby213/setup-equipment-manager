@@ -164,6 +164,10 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: none; accen
 .card > a { display: grid; gap: 6px; text-decoration: none; }
 .card.unit { display: flex; padding: 0 4px 0 0; }
 .card.unit > a { flex: 1; min-width: 0; padding: 14px 4px 14px 16px; gap: 8px; }
+.card.unit > .check { padding: 14px 16px; gap: 14px; }
+.card.picked { background: var(--pick); border-color: var(--accent); }
+.unit-body { display: grid; gap: 8px; }
+.pick-bar { position: sticky; top: 8px; z-index: 2; display: grid; gap: 8px; padding: 8px 12px 12px; box-shadow: 0 6px 16px #0008; }
 .card.unit b { font-size: 17px; white-space: nowrap; }
 
 .pane { padding: 16px; display: grid; gap: 12px; align-content: start; grid-template-columns: minmax(0, 1fr); }
@@ -187,6 +191,11 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: none; accen
 .item { display: flex; align-items: center; min-height: 52px; padding-left: calc(4px + var(--depth) * 24px); }
 .item:hover { background: color-mix(in srgb, var(--control) 55%, transparent); }
 .item.parent .check > .grow, .item.parent > span.check { font-weight: 600; }
+.grip { width: 30px; min-height: 48px; flex: none; display: grid; place-items: center; color: var(--muted); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.grip .icon { stroke-width: 2.6; }
+.grip:disabled { visibility: hidden; }
+.dragging { position: relative; z-index: 1; background: var(--control); box-shadow: 0 4px 16px #000a; }
+.dragging .grip { cursor: grabbing; }
 .chevron { width: 32px; min-height: 48px; flex: none; color: var(--muted); font-size: 18px; }
 .check { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; min-height: 48px; padding: 6px 0; }
 label.check { cursor: pointer; }
