@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { type ItemNode, type Owner, type State, useCanEdit, useOwnerAction } from './api';
+import { Icon } from './icons';
 import { Badge, useUi } from './ui';
 
 const NAMES_HINT = '쉼표로 여러 개를 한 번에 추가할 수 있습니다.';
@@ -8,10 +9,11 @@ const NAMES_HINT = '쉼표로 여러 개를 한 번에 추가할 수 있습니�
 export function ItemTree(props: {
   owner: Owner;
   items: ItemNode[];
+  title: string;
   onIssue?: (itemId: string) => void;
   actions?: React.ReactNode;
 }) {
-  const { owner, items, onIssue } = props;
+  const { owner, items, title, onIssue } = props;
   const ui = useUi();
   const action = useOwnerAction(owner);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -107,7 +109,11 @@ export function ItemTree(props: {
       const mixed = hasChildren && state !== 'Done' && node.done > 0;
       return (
         <li key={node.id}>
-          <div className="item" style={{ '--depth': depth } as React.CSSProperties}>
+          <div
+            id={`item-${node.id}`}
+            className={hasChildren ? 'item parent' : 'item'}
+            style={{ '--depth': depth } as React.CSSProperties}
+          >
             {hasChildren ? (
               <button
                 type="button"
@@ -172,17 +178,21 @@ export function ItemTree(props: {
     });
 
   return (
-    <>
+    <section className="card tree-card">
       <div className="toolbar">
+        <span className="tile desktop">
+          <Icon name="board" />
+        </span>
+        <h2 className="desktop">{title}</h2>
+        <span className="grow desktop" />
         {canEdit && (
           <>
-            <button type="button" className="btn" onClick={() => add()}>
+            <button type="button" className="btn small" onClick={() => add()}>
               + 항목 추가
             </button>
             {props.actions}
           </>
         )}
-        <span className="grow" />
         <button type="button" className="btn small" onClick={() => setCollapsed(new Set())}>
           전체 펼치기
         </button>
@@ -199,6 +209,6 @@ export function ItemTree(props: {
       ) : (
         <p className="empty">항목이 없습니다.</p>
       )}
-    </>
+    </section>
   );
 }

@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, useEffect, useState } from 'react';
 import { createBrowserRouter, Navigate, NavLink, Outlet, RouterProvider } from 'react-router';
 import { api, ApiError, connection, meQuery, type User } from './api';
+import { Icon } from './icons';
 import { ReportPage } from './ReportPage';
 import { LogoutButton, SettingsPage } from './SettingsPage';
 import { TemplatePage } from './TemplatePage';
@@ -41,6 +42,13 @@ function Waiting({ me }: { me: User }) {
   );
 }
 
+const Brand = () => (
+  <span className="brand">
+    <img src="/icon.svg" alt="" width="30" height="30" />
+    CheckBoard
+  </span>
+);
+
 function Layout() {
   const me = useQuery(meQuery).data;
   const [offline, setOffline] = useState(false);
@@ -59,26 +67,41 @@ function Layout() {
   return (
     <div className="app">
       <header className="top">
-        <span className="brand">CheckBoard</span>
-        <nav className="nav">
-        <NavLink to="/" className={() => (/^\/($|units)/.test(location.pathname) ? 'active' : '')}>
-          호기
-        </NavLink>
-        <NavLink to="/report">일일 보고서</NavLink>
-        <NavLink to="/templates">템플릿</NavLink>
-        <NavLink to="/settings">설정</NavLink>
-        </nav>
+        <Brand />
         <span className="who" title={me.username}>
-          {me.nickname}
+          <span className="avatar" aria-hidden="true">
+            {me.nickname.slice(0, 1)}
+          </span>
+          <span className="who-name">{me.nickname}</span>
         </span>
         <LogoutButton />
       </header>
-      {offline && (
-        <div className="offline" role="status">
-          서버와 연결이 끊겼습니다. 연결되면 자동으로 다시 불러옵니다.
-        </div>
-      )}
-      <Outlet />
+      <nav className="nav" aria-label="메뉴">
+        <NavLink to="/" className={() => (/^\/($|units)/.test(location.pathname) ? 'active' : '')}>
+          <Icon name="board" />
+          호기
+        </NavLink>
+        <NavLink to="/report">
+          <Icon name="report" />
+          일일 보고서
+        </NavLink>
+        <NavLink to="/templates">
+          <Icon name="layers" />
+          템플릿
+        </NavLink>
+        <NavLink to="/settings">
+          <Icon name="sliders" />
+          설정
+        </NavLink>
+      </nav>
+      <div className="content">
+        {offline && (
+          <div className="offline" role="status">
+            서버와 연결이 끊겼습니다. 연결되면 자동으로 다시 불러옵니다.
+          </div>
+        )}
+        <Outlet />
+      </div>
     </div>
   );
 }
@@ -153,9 +176,15 @@ function Login({ onDone }: { onDone: (user: User) => void }) {
     }
   };
   return (
-    <div className="login">
+    <div className="login split">
       <form onSubmit={submit}>
-        <h1>{signup ? '회원가입' : 'CheckBoard'}</h1>
+        <Brand />
+        <h1>{signup ? '회원가입' : '로그인'}</h1>
+        <p className="muted">
+          {signup
+            ? '가입한 뒤 관리자가 초대하면 볼 수 있습니다.'
+            : '설비 셋업 현황을 확인하고 기록하세요.'}
+        </p>
         <label>
           {signup ? '아이디 (영문, 숫자 3자 이상)' : '아이디'}
           <input
@@ -205,6 +234,15 @@ function Login({ onDone }: { onDone: (user: User) => void }) {
           {signup ? '로그인으로 돌아가기' : '회원가입'}
         </button>
       </form>
+      <div className="login-art" aria-hidden="true">
+        <svg viewBox="0 0 600 800" preserveAspectRatio="xMidYMid slice">
+          <path
+            className="thin"
+            d="M-40 560L300 220 640 560M-40 720L300 380 640 720M300 -120L640 220"
+          />
+          <path className="thick" d="M120 430l130 130 270-300" />
+        </svg>
+      </div>
     </div>
   );
 }
