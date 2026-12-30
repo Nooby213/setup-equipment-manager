@@ -1,0 +1,729 @@
+import re
+import secrets
+from datetime import date, datetime, timedelta
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
+from pydantic import BaseModel, StringConstraints
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session, selectinload
+
+from . import photos, tree
+from .auth import COOKIE, hash_token, set_password, verify_password
+from .importer import InvalidData, import_data
+from .models import (
+    DayInfo,
+    Equipment,
+    Issue,
+    Item,
+    LoginSession,
+    Photo,
+    Unit,
+    User,
+    WorkLog,
+)
+from .ranges import format_numbers, parse_numbers
+from .report import build_report
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+ItemName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=5000)]
+Uuid = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
+Time = Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
+
+
+# ───────── 공통 ─────────
+
+
+def get_db(request: Request):
+    with Session(request.app.state.engine) as db:
+        yield db
+
+
+Db = Annotated[Session, Depends(get_db)]
+
+
+def now_local(request: Request) -> datetime:
+    return datetime.now(request.app.state.tz).replace(tzinfo=None)
+
+
+Now = Annotated[datetime, Depends(now_local)]
+
+
+def current_user(request: Request, db: Db, now: Now) -> User:
+    token = request.cookies.get(COOKIE)
+    session = db.get(LoginSession, hash_token(token)) if token else None
+    if session is None or session.expires_at < now:
+        raise HTTPException(401, "로그인이 필요합니다.")
+    return db.get(User, session.user_id)
+
+
+CurrentUser = Annotated[User, Depends(current_user)]
+
+public = APIRouter()
+router = APIRouter(dependencies=[Depends(current_user)])
+
+
+def find(db: Session, model, key):
+    row = db.get(model, key)
+    if row is None:
+        raise HTTPException(404, "삭제되었거나 없는 항목입니다. 화면을 새로 고치세요.")
+    return row
+
+
+def numbers_or_400(text: str) -> list[int]:
+    try:
+        return parse_numbers(text)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+# ───────── 로그인 ─────────
+
+
+class Login(BaseModel):
+    username: str
+    password: str
+
+
+@public.post("/login")
+def login(body: Login, request: Request, response: Response, db: Db, now: Now):
+    username = body.username.strip()[:50]
+    throttle = request.app.state.throttle
+    if throttle.blocked(username):
+        raise HTTPException(429, "여러 번 틀려서 잠시 막혔습니다. 5분 뒤에 다시 시도하세요.")
+    user = db.scalar(select(User).where(User.username == username))
+    if not verify_password(body.password, user.password_hash if user else None):
+        throttle.fail(username)
+        raise HTTPException(403, "아이디나 비밀번호가 맞지 않습니다.")
+    throttle.reset(username)
+
+    settings = request.app.state.settings
+    token = secrets.token_urlsafe(32)
+    life = timedelta(days=settings.session_days)
+    db.execute(delete(LoginSession).where(LoginSession.expires_at < now))
+    db.add(LoginSession(token_hash=hash_token(token), user_id=user.id, expires_at=now + life))
+    db.commit()
+    response.set_cookie(
+        COOKIE,
+        token,
+        max_age=int(life.total_seconds()),
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="strict",
+    )
+    return {"username": user.username}
+
+
+@router.get("/me")
+def me(user: CurrentUser):
+    return {"username": user.username}
+
+
+@router.post("/logout", status_code=204)
+def logout(request: Request, response: Response, db: Db):
+    db.execute(
+        delete(LoginSession).where(LoginSession.token_hash == hash_token(request.cookies[COOKIE]))
+    )
+    db.commit()
+    response.delete_cookie(COOKIE)
+
+
+class PasswordChange(BaseModel):
+    current: str
+    new: str
+
+
+@router.put("/password", status_code=204)
+def change_password(body: PasswordChange, request: Request, user: CurrentUser, db: Db, now: Now):
+    if not verify_password(body.current, user.password_hash):
+        raise HTTPException(403, "현재 비밀번호가 맞지 않습니다.")
+    try:
+        set_password(db, user.username, body.new)  # 모든 기기에서 로그아웃된다
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    life = timedelta(days=request.app.state.settings.session_days)
+    token_hash = hash_token(request.cookies[COOKIE])
+    db.expire_all()
+    db.add(LoginSession(token_hash=token_hash, user_id=user.id, expires_at=now + life))
+    db.commit()
+
+
+# ───────── 화면용 데이터 ─────────
+
+
+def unit_summary(unit: Unit) -> dict:
+    leaves = tree.all_leaves(tree.build(unit.items))
+    open_issues = sum(not i.resolved for i in unit.issues)
+    return {
+        "id": unit.id,
+        "number": unit.number,
+        "status": tree.ISSUE if open_issues else tree.combined_state(leaves),
+        "done": sum(x.state == tree.DONE for x in leaves),
+        "total": len(leaves),
+        "open_issues": open_issues,
+        "updated_at": unit.updated_at,
+    }
+
+
+def issue_view(issue: Issue) -> dict:
+    return {
+        "id": issue.id,
+        "item_id": issue.item_id,
+        "item_name": issue.item_name,
+        "occurred_on": issue.occurred_on,
+        "symptom": issue.symptom,
+        "cause": issue.cause,
+        "action": issue.action,
+        "resolved": issue.resolved,
+        "resolved_on": issue.resolved_on,
+        "photos": [{"id": p.id, "stored": p.stored} for p in issue.photos],
+    }
+
+
+def unit_view(db: Session, unit: Unit) -> dict:
+    db.flush()
+    db.expire(unit)
+    open_ids = {i.item_id for i in unit.issues if not i.resolved and i.item_id}
+    issues = sorted(unit.issues, key=lambda i: (i.occurred_on, i.created_at), reverse=True)
+    issues.sort(key=lambda i: i.resolved)
+    return {
+        **unit_summary(unit),
+        "equipment_id": unit.equipment_id,
+        "equipment_name": unit.equipment.name,
+        "items": [tree.node_view(n, open_ids) for n in tree.build(unit.items)],
+        "issues": [issue_view(i) for i in issues],
+    }
+
+
+def template_view(db: Session, eq: Equipment) -> dict:
+    db.flush()
+    db.expire(eq)
+    nodes = tree.build(eq.template)
+    return {
+        "id": eq.id,
+        "name": eq.name,
+        "items": [tree.node_view(n, set()) for n in nodes],
+        "missing": sum(tree.count_missing(nodes, tree.build(u.items)) for u in eq.units),
+        "unit_count": len(eq.units),
+    }
+
+
+def touch(unit: Unit, now: datetime) -> None:
+    unit.updated_at = now
+
+
+# ───────── 설비 ─────────
+
+
+@router.get("/equipments")
+def list_equipments(db: Db):
+    rows = db.scalars(
+        select(Equipment)
+        .order_by(Equipment.position)
+        .options(
+            selectinload(Equipment.units).selectinload(Unit.items),
+            selectinload(Equipment.units).selectinload(Unit.issues),
+            selectinload(Equipment.template),
+        )
+    )
+    return [
+        {
+            "id": e.id,
+            "name": e.name,
+            "has_template": bool(e.template),
+            "units": [unit_summary(u) for u in e.units],
+        }
+        for e in rows
+    ]
+
+
+class EquipmentBody(BaseModel):
+    name: Name
+
+
+def check_equipment_name(db: Session, name: str, self_id: str | None = None) -> None:
+    for e in db.scalars(select(Equipment)):
+        if e.id != self_id and e.name.lower() == name.lower():
+            raise HTTPException(409, "같은 이름의 설비가 있습니다.")
+
+
+@router.post("/equipments", status_code=201)
+def add_equipment(body: EquipmentBody, db: Db):
+    check_equipment_name(db, body.name)
+    last = db.scalar(select(func.max(Equipment.position)))
+    eq = Equipment(name=body.name, position=0 if last is None else last + 1)
+    db.add(eq)
+    db.commit()
+    return {"id": eq.id}
+
+
+@router.patch("/equipments/{eq_id}", status_code=204)
+def rename_equipment(eq_id: str, body: EquipmentBody, db: Db):
+    eq = find(db, Equipment, eq_id)
+    check_equipment_name(db, body.name, eq_id)
+    eq.name = body.name
+    db.commit()
+
+
+class Move(BaseModel):
+    direction: Literal[-1, 1]
+
+
+def swap(rows: list, index: int, direction: int) -> None:
+    other = index + direction
+    if 0 <= other < len(rows):
+        rows[index], rows[other] = rows[other], rows[index]
+
+
+@router.post("/equipments/{eq_id}/move", status_code=204)
+def move_equipment(eq_id: str, body: Move, db: Db):
+    eq = find(db, Equipment, eq_id)
+    rows = list(db.scalars(select(Equipment).order_by(Equipment.position)))
+    swap(rows, rows.index(eq), body.direction)
+    for i, row in enumerate(rows):
+        row.position = i
+    db.commit()
+
+
+@router.delete("/equipments/{eq_id}", status_code=204)
+def delete_equipment(eq_id: str, db: Db):
+    eq = find(db, Equipment, eq_id)
+    db.delete(eq)
+    db.commit()
+
+
+# ───────── 템플릿 ─────────
+
+
+@router.get("/equipments/{eq_id}/template")
+def get_template(eq_id: str, db: Db):
+    return template_view(db, find(db, Equipment, eq_id))
+
+
+class SourceRef(BaseModel):
+    """구조를 복제해 올 곳. 호기 또는 설비 템플릿."""
+
+    type: Literal["unit", "template"]
+    id: str
+
+
+def source_nodes(db: Session, ref: SourceRef) -> list[tree.Node]:
+    if ref.type == "unit":
+        return tree.build(find(db, Unit, ref.id).items)
+    return tree.build(find(db, Equipment, ref.id).template)
+
+
+@router.put("/equipments/{eq_id}/template")
+def replace_template(eq_id: str, body: SourceRef, db: Db):
+    """현재 템플릿을 선택한 구조로 바꾼다."""
+    eq = find(db, Equipment, eq_id)
+    if body.type == "template" and body.id == eq_id:
+        raise HTTPException(400, "자기 자신의 템플릿은 가져올 수 없습니다.")
+    source = source_nodes(db, body)
+    db.execute(delete(Item).where(Item.equipment_id == eq_id))
+    clone(db, {"equipment_id": eq_id}, source)
+    view = template_view(db, eq)
+    db.commit()
+    return view
+
+
+@router.post("/equipments/{eq_id}/template/apply")
+def apply_template(eq_id: str, db: Db, now: Now):
+    """모든 호기에 없는 항목만 추가한다. 기존 항목과 체크, 문제 기록은 그대로 둔다."""
+    eq = find(db, Equipment, eq_id)
+    source = tree.build(eq.template)
+    added = 0
+    for unit in eq.units:
+        count = tree.add_missing(db, {"unit_id": unit.id}, source, tree.build(unit.items))
+        if count:
+            touch(unit, now)
+        added += count
+    db.commit()
+    return {"added": added}
+
+
+# ───────── 호기 ─────────
+
+
+class UnitsBody(BaseModel):
+    numbers: str
+    source: SourceRef
+
+
+@router.post("/equipments/{eq_id}/units", status_code=201)
+def add_units(eq_id: str, body: UnitsBody, db: Db, now: Now):
+    find(db, Equipment, eq_id)
+    numbers = numbers_or_400(body.numbers)
+    if not numbers:
+        raise HTTPException(400, "호기 번호를 입력하세요. 예: 6 또는 6~8")
+    used = set(db.scalars(select(Unit.number).where(Unit.equipment_id == eq_id)))
+    if used & set(numbers):
+        raise HTTPException(409, f"{format_numbers(used & set(numbers))}호기는 이미 있습니다.")
+    source = source_nodes(db, body.source)
+    units = [Unit(equipment_id=eq_id, number=n, updated_at=now) for n in numbers]
+    db.add_all(units)
+    db.flush()
+    for unit in units:
+        clone(db, {"unit_id": unit.id}, source)
+    db.commit()
+    return {"ids": [u.id for u in units]}
+
+
+def clone(
+    db: Session, owner: dict, nodes: list[tree.Node], parent: tree.Node | None = None
+) -> list[tree.Node]:
+    """이름만 복제하고 체크 상태는 비운다."""
+    siblings: list[tree.Node] = []
+    for node in nodes:
+        new = tree.insert_child(db, owner, parent, siblings, node.item.name)
+        new.children = clone(db, owner, node.children, new)
+    return siblings
+
+
+@router.get("/units/{unit_id}")
+def get_unit(unit_id: str, db: Db):
+    return unit_view(db, find(db, Unit, unit_id))
+
+
+class UnitPatch(BaseModel):
+    number: int
+
+
+@router.patch("/units/{unit_id}", status_code=204)
+def renumber_unit(unit_id: str, body: UnitPatch, db: Db, now: Now):
+    unit = find(db, Unit, unit_id)
+    if not 1 <= body.number <= 9999:
+        raise HTTPException(400, "1 이상의 숫자를 입력하세요.")
+    if any(u.number == body.number and u is not unit for u in unit.equipment.units):
+        raise HTTPException(409, f"{body.number}호기는 이미 있습니다.")
+    unit.number = body.number
+    touch(unit, now)
+    db.commit()
+
+
+@router.delete("/units/{unit_id}", status_code=204)
+def delete_unit(unit_id: str, db: Db):
+    unit = find(db, Unit, unit_id)
+    db.delete(unit)
+    db.commit()
+
+
+# ───────── 항목 (호기와 템플릿 공용) ─────────
+
+
+class ItemsBody(BaseModel):
+    owner: SourceRef
+    parent_id: str | None = None
+    names: str
+
+
+class ItemPatch(BaseModel):
+    name: ItemName
+
+
+class StateBody(BaseModel):
+    state: Literal["None", "Doing", "Done"]
+
+
+def split_names(text: str) -> list[str]:
+    """쉼표로 나눈다. 괄호 안의 쉼표는 이름의 일부로 본다."""
+    names = [n.strip() for n in re.split(r"[,\n](?![^()]*\))", text)]
+    names = [n for n in names if n]
+    if not names:
+        raise HTTPException(400, "항목 이름을 입력하세요.")
+    if len(names) > 200 or any(len(n) > 200 for n in names):
+        raise HTTPException(400, "항목 이름이 너무 길거나 많습니다.")
+    return names
+
+
+def owner_of(db: Session, item: Item) -> Unit | Equipment:
+    return db.get(Unit, item.unit_id) if item.unit_id else db.get(Equipment, item.equipment_id)
+
+
+def owner_nodes(owner: Unit | Equipment) -> list[tree.Node]:
+    return tree.build(owner.items if isinstance(owner, Unit) else owner.template)
+
+
+def locate(nodes: list[tree.Node], item_id: str) -> tuple[tree.Node, list[tree.Node]]:
+    """항목과 그 형제 목록."""
+    if any(n.item.id == item_id for n in nodes):
+        return next(n for n in nodes if n.item.id == item_id), nodes
+    for root in nodes:
+        for node in root.walk():
+            for child in node.children:
+                if child.item.id == item_id:
+                    return child, node.children
+    raise HTTPException(404, "삭제되었거나 없는 항목입니다. 화면을 새로 고치세요.")
+
+
+def finish(db: Session, owner: Unit | Equipment, now: datetime) -> dict:
+    if isinstance(owner, Unit):
+        touch(owner, now)
+        view = unit_view(db, owner)
+    else:
+        view = template_view(db, owner)
+    db.commit()
+    return view
+
+
+@router.post("/items", status_code=201)
+def add_items(body: ItemsBody, db: Db, now: Now):
+    is_unit = body.owner.type == "unit"
+    owner = find(db, Unit if is_unit else Equipment, body.owner.id)
+    nodes = owner_nodes(owner)
+    parent, siblings = None, nodes
+    if body.parent_id:
+        parent, _ = locate(nodes, body.parent_id)
+        siblings = parent.children
+    key = {"unit_id" if is_unit else "equipment_id": owner.id}
+    for name in split_names(body.names):
+        tree.insert_child(db, key, parent, siblings, name)
+    return finish(db, owner, now)
+
+
+@router.patch("/items/{item_id}")
+def rename_item(item_id: str, body: ItemPatch, db: Db, now: Now):
+    item = find(db, Item, item_id)
+    item.name = body.name
+    return finish(db, owner_of(db, item), now)
+
+
+@router.post("/items/{item_id}/move")
+def move_item(item_id: str, body: Move, db: Db, now: Now):
+    owner = owner_of(db, find(db, Item, item_id))
+    node, siblings = locate(owner_nodes(owner), item_id)
+    swap(siblings, siblings.index(node), body.direction)
+    tree.renumber(siblings)
+    return finish(db, owner, now)
+
+
+@router.delete("/items/{item_id}")
+def delete_item(item_id: str, db: Db, now: Now):
+    item = find(db, Item, item_id)
+    owner = owner_of(db, item)
+    db.execute(delete(Item).where(Item.id == item_id))  # 하위 항목은 외래 키로 함께 삭제된다
+    return finish(db, owner, now)
+
+
+@router.put("/items/{item_id}/state")
+def set_item_state(item_id: str, body: StateBody, db: Db, now: Now):
+    item = find(db, Item, item_id)
+    if not item.unit_id:
+        raise HTTPException(400, "템플릿 항목에는 상태가 없습니다.")
+    unit = db.get(Unit, item.unit_id)
+    node, _ = locate(owner_nodes(unit), item_id)
+    tree.set_state(node, body.state, now)
+    return finish(db, unit, now)
+
+
+# ───────── 문제 기록 ─────────
+
+
+class IssueBody(BaseModel):
+    item_id: str | None = None
+    occurred_on: date
+    symptom: Annotated[Text, StringConstraints(min_length=1)]
+    cause: Text = ""
+    action: Text = ""
+    resolved: bool = False
+    resolved_on: date | None = None
+    # 남겨 둘 사진. 목록에 없는 기존 사진은 삭제한다.
+    photo_ids: list[str] = []
+
+
+def path_name(nodes: list[tree.Node], item_id: str, prefix: str = "") -> str | None:
+    for node in nodes:
+        name = prefix + node.item.name
+        if node.item.id == item_id:
+            return name
+        if found := path_name(node.children, item_id, name + " > "):
+            return found
+    return None
+
+
+@router.put("/units/{unit_id}/issues/{issue_id}")
+def save_issue(unit_id: str, issue_id: Uuid, body: IssueBody, db: Db, now: Now):
+    """추가와 수정 공용. id를 화면에서 만들어 보내므로 통신이 끊겨 다시 저장해도 중복되지 않는다."""
+    unit = find(db, Unit, unit_id)
+    issue = db.get(Issue, issue_id)
+    if issue is None:
+        issue = Issue(id=issue_id, unit_id=unit_id, item_name="", created_at=now)
+    elif issue.unit_id != unit_id:
+        raise HTTPException(409, "다른 호기의 기록입니다.")
+    if body.item_id != issue.item_id:  # 그대로면 이미 삭제된 항목이어도 이름을 유지한다
+        name = path_name(tree.build(unit.items), body.item_id) if body.item_id else ""
+        if name is None:
+            raise HTTPException(409, "대상 항목이 삭제되었습니다. 다른 항목을 선택하세요.")
+        issue.item_id, issue.item_name = body.item_id, name[:500]
+    issue.occurred_on = body.occurred_on
+    issue.symptom, issue.cause, issue.action = body.symptom, body.cause, body.action
+    issue.resolved = body.resolved
+    issue.resolved_on = (body.resolved_on or now.date()) if body.resolved else None
+    db.add(issue)
+    db.flush()
+    for photo in issue.photos:
+        if photo.id not in body.photo_ids:
+            db.delete(photo)
+    return finish(db, unit, now)
+
+
+@router.delete("/issues/{issue_id}")
+def delete_issue(issue_id: str, db: Db, now: Now):
+    issue = find(db, Issue, issue_id)
+    unit = db.get(Unit, issue.unit_id)
+    db.delete(issue)
+    return finish(db, unit, now)
+
+
+def store_photo(db: Session, photo_id: str, file: UploadFile) -> None:
+    file.file.seek(0)
+    try:
+        photos.save(db, photo_id, file.file.read(photos.MAX_BYTES + 1))
+    except photos.InvalidPhoto as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.put("/issues/{issue_id}/photos/{photo_id}", status_code=204)
+def add_photo(issue_id: str, photo_id: Uuid, file: UploadFile, db: Db, now: Now):
+    issue = find(db, Issue, issue_id)
+    photo = db.get(Photo, photo_id)
+    if photo:
+        if photo.issue_id != issue_id:
+            raise HTTPException(409, "다른 기록의 사진입니다.")
+        return  # 응답을 못 받아 다시 보낸 경우
+    position = max((p.position for p in issue.photos), default=-1) + 1
+    db.add(Photo(id=photo_id, issue_id=issue_id, position=position))
+    db.flush()
+    store_photo(db, photo_id, file)
+    touch(issue.unit, now)
+    db.commit()
+
+
+@router.get("/photos/{photo_id}")
+def get_photo(photo_id: str, db: Db, thumb: bool = False):
+    data = photos.load(db, photo_id, thumb)
+    if data is None:
+        raise HTTPException(404, "사진 파일이 없습니다.")
+    headers = {"Cache-Control": "private, max-age=31536000, immutable"}
+    return Response(data, media_type="image/jpeg", headers=headers)
+
+
+# ───────── 일일 보고서 ─────────
+
+
+@router.get("/reports/{day}")
+def get_report(day: date, db: Db):
+    info = db.get(DayInfo, day)
+    logs = db.scalars(
+        select(WorkLog).where(WorkLog.date == day).order_by(WorkLog.created_at, WorkLog.id)
+    )
+    edited = info.edited_report if info else None
+    return {
+        "date": day,
+        "start": info.start if info else "08:00",
+        "end": info.end if info else "18:00",
+        "edited": edited is not None,
+        "text": edited if edited is not None else build_report(db, day),
+        "logs": [
+            {
+                "id": x.id,
+                "equipment_id": x.equipment_id,
+                "category": x.category,
+                "units": format_numbers(x.units),
+                "text": x.text,
+            }
+            for x in logs
+        ],
+    }
+
+
+class ReportPatch(BaseModel):
+    start: Time | None = None
+    end: Time | None = None
+    # null을 명시해서 보내면 자동 생성 내용으로 되돌린다.
+    edited_report: Annotated[str, StringConstraints(max_length=50000)] | None = None
+
+
+@router.patch("/reports/{day}")
+def patch_report(day: date, body: ReportPatch, db: Db):
+    info = db.get(DayInfo, day)
+    if info is None:
+        info = DayInfo(date=day, start="08:00", end="18:00")
+        db.add(info)
+    if body.start:
+        info.start = body.start
+    if body.end:
+        info.end = body.end
+    if "edited_report" in body.model_fields_set:
+        info.edited_report = body.edited_report
+    db.commit()
+    return get_report(day, db)
+
+
+class LogBody(BaseModel):
+    date: date
+    equipment_id: str
+    category: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
+    units: str = ""
+    text: Annotated[Text, StringConstraints(min_length=1)]
+
+
+def fill_log(db: Session, log: WorkLog, body: LogBody) -> None:
+    find(db, Equipment, body.equipment_id)
+    log.date, log.equipment_id = body.date, body.equipment_id
+    log.category, log.text = body.category, body.text
+    log.units = numbers_or_400(body.units)
+
+
+@router.post("/logs", status_code=201)
+def add_log(body: LogBody, db: Db, now: Now):
+    log = WorkLog(created_at=now)
+    fill_log(db, log, body)
+    db.add(log)
+    db.commit()
+    return {"id": log.id}
+
+
+@router.put("/logs/{log_id}", status_code=204)
+def edit_log(log_id: str, body: LogBody, db: Db):
+    fill_log(db, find(db, WorkLog, log_id), body)
+    db.commit()
+
+
+@router.delete("/logs/{log_id}", status_code=204)
+def delete_log(log_id: str, db: Db):
+    db.delete(find(db, WorkLog, log_id))
+    db.commit()
+
+
+# ───────── WPF 데이터 가져오기 ─────────
+
+
+def missing_photos(db: Session) -> list[str]:
+    return sorted(set(db.scalars(select(Photo.source_name).where(~Photo.stored))))
+
+
+@router.get("/import/photos")
+def list_missing_photos(db: Db):
+    return missing_photos(db)
+
+
+@router.post("/import/data")
+def import_json(file: UploadFile, request: Request, db: Db, now: Now):
+    try:
+        result = import_data(db, file.file.read(), request.app.state.tz, now)
+    except InvalidData as e:
+        raise HTTPException(400, f"가져오지 못했습니다. {e}") from e
+    db.commit()
+    return {**result, "missing_photos": missing_photos(db)}
+
+
+@router.post("/import/photos")
+def import_photo(file: UploadFile, db: Db, name: Annotated[str, Query()]):
+    rows = db.scalars(select(Photo).where(~Photo.stored, Photo.source_name == name)).all()
+    for photo in rows:
+        store_photo(db, photo.id, file)
+        photo.stored = True
+    db.commit()
+    return {"matched": len(rows)}
