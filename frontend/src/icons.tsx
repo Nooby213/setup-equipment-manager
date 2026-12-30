@@ -12,6 +12,7 @@ const PATHS = {
   clock: 'M12 21a9 9 0 100-18 9 9 0 000 18zM12 7v5l3 2',
   tool: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16',
   alert: 'M12 4l9 16H3zM12 10v4M12 17v.5',
+  grip: 'M9 6v.01M15 6v.01M9 12v.01M15 12v.01M9 18v.01M15 18v.01',
   check: 'M5 12.5l4.5 4.5L19 7.5',
 } as const;
 

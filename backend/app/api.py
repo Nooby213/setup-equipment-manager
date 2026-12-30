@@ -3,8 +3,8 @@ from datetime import date, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
-from pydantic import BaseModel, StringConstraints
-from sqlalchemy import delete, func, select
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from . import photos, tree
@@ -323,6 +323,33 @@ def delete_unit(unit_id: str, db: Db):
     db.commit()
 
 
+class UnitIds(BaseModel):
+    """여러 호기를 한 번에 바꿀 때 쓴다. 그사이 삭제된 호기는 건너뛴다."""
+
+    ids: Annotated[list[Uuid], Field(min_length=1, max_length=1000)]
+
+
+class UnitsPatch(UnitIds):
+    due_on: date | None
+
+
+@router.patch("/units")
+def patch_units(body: UnitsPatch, db: Db, now: Now):
+    result = db.execute(
+        update(Unit).where(Unit.id.in_(body.ids)).values(due_on=body.due_on, updated_at=now)
+    )
+    db.commit()
+    return {"count": result.rowcount}
+
+
+@router.post("/units/delete")
+def delete_units(body: UnitIds, db: Db):
+    # 체크리스트, 문제 기록, 사진은 외래 키로 함께 삭제된다
+    result = db.execute(delete(Unit).where(Unit.id.in_(body.ids)))
+    db.commit()
+    return {"count": result.rowcount}
+
+
 # ───────── 항목 (호기와 템플릿 공용) ─────────
 
 
@@ -334,6 +361,12 @@ class ItemsBody(BaseModel):
 
 class ItemPatch(BaseModel):
     name: ItemName
+
+
+class ItemMove(BaseModel):
+    """before_id 항목의 앞으로 옮긴다. null이면 맨 뒤로 옮긴다."""
+
+    before_id: str | None
 
 
 class StateBody(BaseModel):
@@ -404,10 +437,15 @@ def rename_item(item_id: str, body: ItemPatch, db: Db, now: Now):
 
 
 @router.post("/items/{item_id}/move")
-def move_item(item_id: str, body: Move, db: Db, now: Now):
+def move_item(item_id: str, body: ItemMove, db: Db, now: Now):
+    """같은 상위 항목 안에서 순서를 바꾼다."""
     owner = owner_of(db, find(db, Item, item_id))
     node, siblings = locate(owner_nodes(owner), item_id)
-    swap(siblings, siblings.index(node), body.direction)
+    siblings.remove(node)
+    ids = [n.item.id for n in siblings]
+    if body.before_id is not None and body.before_id not in ids:
+        raise HTTPException(409, "그사이 항목이 바뀌었습니다. 다시 옮겨 주세요.")
+    siblings.insert(ids.index(body.before_id) if body.before_id else len(ids), node)
     tree.renumber(siblings)
     return finish(db, owner, now)
 

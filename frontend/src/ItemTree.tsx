@@ -1,9 +1,24 @@
 import { useState } from 'react';
+import { flushSync } from 'react-dom';
 import { type ItemNode, type Owner, type State, useCanEdit, useOwnerAction } from './api';
+import { startDrag } from './drag';
 import { Icon } from './icons';
 import { Badge, useUi } from './ui';
 
 const NAMES_HINT = '쉼표로 여러 개를 한 번에 추가할 수 있습니다.';
+
+/** id 항목을 before 항목의 앞으로 옮긴다. before가 null이면 맨 뒤 */
+interface Moved {
+  id: string;
+  before: string | null;
+}
+
+function reorder(nodes: ItemNode[], { id, before }: Moved): ItemNode[] {
+  const node = nodes.find((n) => n.id === id);
+  const rest = nodes.filter((n) => n.id !== id);
+  const at = before ? rest.findIndex((n) => n.id === before) : rest.length;
+  return node && at >= 0 ? rest.toSpliced(at, 0, node) : nodes;
+}
 
 /** 호기 체크리스트와 템플릿 편집에 같이 쓰는 항목 트리 */
 export function ItemTree(props: {
@@ -19,6 +34,7 @@ export function ItemTree(props: {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   // 응답을 기다리는 동안 누른 결과를 먼저 보여 준다.
   const [pending, setPending] = useState<Record<string, State>>({});
+  const [moves, setMoves] = useState<Moved[]>([]);
   const isUnit = owner.type === 'unit';
   const canEdit = useCanEdit();
 
@@ -59,6 +75,16 @@ export function ItemTree(props: {
     setPending((p) => Object.fromEntries(Object.entries(p).filter(([id]) => id !== node.id)));
   };
 
+  const move = async (nodes: ItemNode[], node: ItemNode, index: number) => {
+    const rest = nodes.filter((n) => n !== node);
+    const moved = { id: node.id, before: rest[index]?.id ?? null };
+    // 끌어 놓은 자리에서 깜빡이지 않도록 새 순서를 바로 그린다.
+    flushSync(() => setMoves((old) => [...old, moved]));
+    await run('POST', `/items/${node.id}/move`, { before_id: moved.before });
+    // 서버가 돌려준 새 목록이 먼저 그려진 뒤에 지운다.
+    setTimeout(() => setMoves((old) => old.filter((m) => m !== moved)));
+  };
+
   const toggle = (id: string, close: boolean) =>
     setCollapsed((old) => {
       const next = new Set(old);
@@ -70,22 +96,14 @@ export function ItemTree(props: {
   const parents = (nodes: ItemNode[]): string[] =>
     nodes.flatMap((n) => (n.children.length ? [n.id, ...parents(n.children)] : []));
 
-  const editMenu = (node: ItemNode, index: number, count: number, anchor: DOMRect) =>
+  const editMenu = (node: ItemNode, anchor: DOMRect) =>
     ui.menu(
       node.name,
       [
         { text: '하위 항목 추가', run: () => add(node) },
         { text: '이름 변경', run: () => rename(node) },
-        index > 0 && {
-          text: '위로 이동',
-          run: () => run('POST', `/items/${node.id}/move`, { direction: -1 }),
-        },
-        index < count - 1 && {
-          text: '아래로 이동',
-          run: () => run('POST', `/items/${node.id}/move`, { direction: 1 }),
-        },
         { text: '삭제', danger: true, run: () => remove(node) },
-      ].filter((x) => x !== false),
+      ],
       anchor,
     );
 
@@ -101,8 +119,9 @@ export function ItemTree(props: {
       anchor,
     );
 
-  const rows = (nodes: ItemNode[], depth: number): React.ReactNode =>
-    nodes.map((node, index) => {
+  const rows = (saved: ItemNode[], depth: number): React.ReactNode => {
+    const nodes = moves.reduce(reorder, saved);
+    return nodes.map((node, index) => {
       const hasChildren = node.children.length > 0;
       const closed = collapsed.has(node.id);
       const state = pending[node.id] ?? node.state;
@@ -114,6 +133,27 @@ export function ItemTree(props: {
             className={hasChildren ? 'item parent' : 'item'}
             style={{ '--depth': depth } as React.CSSProperties}
           >
+            {canEdit && (
+              <button
+                type="button"
+                className="grip"
+                disabled={nodes.length < 2}
+                title="끌어서 순서 바꾸기"
+                aria-label={`${node.name} 순서 바꾸기, 끌거나 위아래 화살표 키를 누르세요`}
+                onPointerDown={(e) => startDrag(e, (to) => move(nodes, node, to))}
+                onContextMenu={(e) => e.preventDefault()}
+                onKeyDown={(e) => {
+                  const to = index + ({ ArrowUp: -1, ArrowDown: 1 }[e.key] ?? 0);
+                  if (to === index) return;
+                  e.preventDefault();
+                  const grip = e.currentTarget;
+                  if (nodes[to]) void move(nodes, node, to);
+                  grip.focus();
+                }}
+              >
+                <Icon name="grip" />
+              </button>
+            )}
             {hasChildren ? (
               <button
                 type="button"
@@ -164,9 +204,7 @@ export function ItemTree(props: {
                 type="button"
                 className="tap more"
                 aria-label={`${node.name} 편집`}
-                onClick={(e) =>
-                  editMenu(node, index, nodes.length, e.currentTarget.getBoundingClientRect())
-                }
+                onClick={(e) => editMenu(node, e.currentTarget.getBoundingClientRect())}
               >
                 ⋯
               </button>
@@ -176,6 +214,7 @@ export function ItemTree(props: {
         </li>
       );
     });
+  };
 
   return (
     <section className="card tree-card">
