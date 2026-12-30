@@ -123,3 +123,25 @@ def test_data_survives_restart(h, eq, client):
     with TestClient(app, cookies=dict(client.cookies)) as again:
         assert (again.get("/api/equipments").json(), again.get(f"/api/units/{u}").json()) == before
         assert again.get(f"/api/equipments/{eq}/template").json() == template
+
+
+def test_unit_due_date(h, eq):
+    [first] = h.units(eq, "1")
+    assert h.unit(first)["due_on"] is None
+    before = h.report()
+
+    assert h.c.patch(f"/api/units/{first}", json={"due_on": "2027-01-15"}).status_code == 204
+    assert h.c.patch(f"/api/units/{first}", json={"number": 3}).status_code == 204
+    assert (h.unit(first)["number"], h.unit(first)["due_on"]) == (3, "2027-01-15")
+    assert h.c.get("/api/equipments").json()[0]["units"][0]["due_on"] == "2027-01-15"
+    assert h.report() == before
+
+    assert h.c.patch(f"/api/units/{first}", json={"due_on": None}).status_code == 204
+    assert (h.unit(first)["number"], h.unit(first)["due_on"]) == (3, None)
+    assert h.c.patch(f"/api/units/{first}", json={"due_on": "내일"}).status_code == 422
+
+    r = h.c.post(
+        f"/api/equipments/{eq}/units",
+        json={"numbers": "5~6", "source": {"type": "unit", "id": first}, "due_on": "2027-02-01"},
+    )
+    assert [h.unit(i)["due_on"] for i in r.json()["ids"]] == ["2027-02-01"] * 2

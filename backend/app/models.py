@@ -50,6 +50,7 @@ class Unit(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     equipment_id: Mapped[str] = mapped_column(ForeignKey("equipments.id", ondelete="CASCADE"))
     number: Mapped[int]
+    due_on: Mapped[date | None] = mapped_column(Date)
     updated_at: Mapped[datetime] = mapped_column(DateTime)
     equipment: Mapped[Equipment] = relationship(back_populates="units")
     items: Mapped[list["Item"]] = relationship(order_by="Item.position", viewonly=True)
