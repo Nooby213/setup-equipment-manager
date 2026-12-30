@@ -1,9 +1,9 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, useEffect, useState } from 'react';
 import { createBrowserRouter, Navigate, NavLink, Outlet, RouterProvider } from 'react-router';
-import { api, ApiError, connection } from './api';
+import { api, ApiError, connection, meQuery, type User } from './api';
 import { ReportPage } from './ReportPage';
-import { SettingsPage } from './SettingsPage';
+import { LogoutButton, SettingsPage } from './SettingsPage';
 import { TemplatePage } from './TemplatePage';
 import { Workspace } from './Workspace';
 
@@ -23,7 +23,26 @@ const router = createBrowserRouter([
   },
 ]);
 
+/** 가입은 했지만 아직 초대받지 않은 사람에게 보여 준다. 초대되면 자동으로 넘어간다. */
+function Waiting({ me }: { me: User }) {
+  return (
+    <div className="login">
+      <h1>초대를 기다리고 있습니다</h1>
+      <p>
+        관리자에게 아이디나 이름을 알려 주세요.
+        <br />
+        초대되면 이 화면이 자동으로 바뀝니다.
+      </p>
+      <p>
+        아이디 <b>{me.username}</b> · 이름 <b>{me.nickname}</b>
+      </p>
+      <LogoutButton />
+    </div>
+  );
+}
+
 function Layout() {
+  const me = useQuery(meQuery).data;
   const [offline, setOffline] = useState(false);
   useEffect(() => {
     const on = () => setOffline(false);
@@ -35,17 +54,25 @@ function Layout() {
       connection.removeEventListener('offline', off);
     };
   }, []);
+  if (!me) return <p className="empty">불러오는 중...</p>;
+  if (!me.role) return <Waiting me={me} />;
   return (
     <div className="app">
-      <nav className="nav">
+      <header className="top">
         <span className="brand">CheckBoard</span>
+        <nav className="nav">
         <NavLink to="/" className={() => (/^\/($|units)/.test(location.pathname) ? 'active' : '')}>
           호기
         </NavLink>
         <NavLink to="/report">일일 보고서</NavLink>
         <NavLink to="/templates">템플릿</NavLink>
         <NavLink to="/settings">설정</NavLink>
-      </nav>
+        </nav>
+        <span className="who" title={me.username}>
+          {me.nickname}
+        </span>
+        <LogoutButton />
+      </header>
       {offline && (
         <div className="offline" role="status">
           서버와 연결이 끊겼습니다. 연결되면 자동으로 다시 불러옵니다.
@@ -70,14 +97,15 @@ export function App() {
 
   useEffect(() => {
     if (auth !== 'checking') return;
-    api('GET', '/me').then(
-      () => {
+    api<User>('GET', '/me').then(
+      (me) => {
+        client.setQueryData(meQuery.queryKey, me);
         setAuth('in');
         setOpened(true);
       },
       (e) => e instanceof ApiError && e.status !== 401 && setAuth('error'),
     );
-  }, [auth]);
+  }, [auth, client]);
 
   return (
     <>
@@ -92,7 +120,11 @@ export function App() {
       )}
       {auth === 'out' && (
         <Login
-          onDone={() => {
+          onDone={(user) => {
+            const before = client.getQueryData(meQuery.queryKey);
+            // 다른 사람으로 로그인하면 앞 사람의 화면과 입력이 남지 않게 처음부터 연다.
+            if (opened && before?.id !== user.id) return location.assign('/');
+            client.setQueryData(meQuery.queryKey, user);
             setAuth('in');
             setOpened(true);
             void client.invalidateQueries();
@@ -103,17 +135,18 @@ export function App() {
   );
 }
 
-function Login({ onDone }: { onDone: () => void }) {
+function Login({ onDone }: { onDone: (user: User) => void }) {
+  const [signup, setSignup] = useState(false);
+  const [show, setShow] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const form = new FormData(e.currentTarget);
+    const values = Object.fromEntries(new FormData(e.currentTarget));
     setBusy(true);
     setError('');
     try {
-      await api('POST', '/login', Object.fromEntries(form));
-      onDone();
+      onDone(await api<User>('POST', signup ? '/signup' : '/login', values));
     } catch (x) {
       setError((x as Error).message);
       setBusy(false);
@@ -122,20 +155,54 @@ function Login({ onDone }: { onDone: () => void }) {
   return (
     <div className="login">
       <form onSubmit={submit}>
-        <h1>CheckBoard</h1>
+        <h1>{signup ? '회원가입' : 'CheckBoard'}</h1>
         <label>
-          아이디
-          <input name="username" autoComplete="username" autoCapitalize="none" required />
+          {signup ? '아이디 (영문, 숫자 3자 이상)' : '아이디'}
+          <input
+            name="username"
+            autoComplete="username"
+            autoCapitalize="none"
+            required
+            {...(signup && { minLength: 3, maxLength: 30, pattern: '[A-Za-z0-9_.\\-]+' })}
+          />
         </label>
+        {signup && (
+          <label>
+            이름 (닉네임)
+            <input name="nickname" autoComplete="off" required maxLength={20} />
+          </label>
+        )}
         <label>
-          비밀번호
-          <input name="password" type="password" autoComplete="current-password" required />
+          {signup ? '비밀번호 (10자 이상)' : '비밀번호'}
+          <input
+            name="password"
+            type={signup && show ? 'text' : 'password'}
+            autoComplete={signup ? 'new-password' : 'current-password'}
+            minLength={signup ? 10 : undefined}
+            required
+          />
         </label>
+        {signup && (
+          <label className="inline">
+            <input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} />
+            비밀번호 보기
+          </label>
+        )}
         <p className="error" role="alert">
           {error}
         </p>
         <button className="btn primary wide" disabled={busy}>
-          로그인
+          {signup ? '가입' : '로그인'}
+        </button>
+        <button
+          type="button"
+          className="btn wide"
+          onClick={() => {
+            setSignup(!signup);
+            setError('');
+          }}
+        >
+          {signup ? '로그인으로 돌아가기' : '회원가입'}
         </button>
       </form>
     </div>

@@ -1,12 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { api, type Equipment, equipmentsQuery, templateQuery, useAction } from './api';
+import { api, type Equipment, equipmentsQuery, templateQuery, useAction, useCanEdit } from './api';
 import { ItemTree } from './ItemTree';
 import { Modal, useUi } from './ui';
 import { lastEquipment } from './util';
 
 export function TemplatePage() {
   const ui = useUi();
+  const canEdit = useCanEdit();
   const equipments = useQuery(equipmentsQuery);
   const [picked, setPicked] = useState(lastEquipment.get);
   const act = useAction((v: { method: string; path: string; body?: unknown }) =>
@@ -88,6 +89,7 @@ export function TemplatePage() {
             <button
               type="button"
               className="btn"
+              hidden={!canEdit}
               aria-label="설비 메뉴"
               onClick={(e) => menu(eq, e.currentTarget.getBoundingClientRect())}
             >
@@ -95,7 +97,7 @@ export function TemplatePage() {
             </button>
           </>
         )}
-        <button type="button" className="btn primary" onClick={add}>
+        <button type="button" className="btn primary" hidden={!canEdit} onClick={add}>
           + 설비 추가
         </button>
       </div>

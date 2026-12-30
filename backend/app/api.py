@@ -1,6 +1,5 @@
 import re
-import secrets
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
@@ -9,17 +8,15 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from . import photos, tree
-from .auth import COOKIE, hash_token, set_password, verify_password
+from .deps import Db, Now, board_access
 from .importer import InvalidData, import_data
 from .models import (
     DayInfo,
     Equipment,
     Issue,
     Item,
-    LoginSession,
     Photo,
     Unit,
-    User,
     WorkLog,
 )
 from .ranges import format_numbers, parse_numbers
@@ -34,34 +31,11 @@ Time = Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
 
 # ───────── 공통 ─────────
 
-
-def get_db(request: Request):
-    with Session(request.app.state.engine) as db:
-        yield db
+# 이 라우터의 모든 주소는 초대받은 사람만 쓸 수 있고, GET이 아닌 요청은 편집 권한이 필요하다.
+router = APIRouter(dependencies=[Depends(board_access)])
 
 
-Db = Annotated[Session, Depends(get_db)]
-
-
-def now_local(request: Request) -> datetime:
-    return datetime.now(request.app.state.tz).replace(tzinfo=None)
-
-
-Now = Annotated[datetime, Depends(now_local)]
-
-
-def current_user(request: Request, db: Db, now: Now) -> User:
-    token = request.cookies.get(COOKIE)
-    session = db.get(LoginSession, hash_token(token)) if token else None
-    if session is None or session.expires_at < now:
-        raise HTTPException(401, "로그인이 필요합니다.")
-    return db.get(User, session.user_id)
-
-
-CurrentUser = Annotated[User, Depends(current_user)]
-
-public = APIRouter()
-router = APIRouter(dependencies=[Depends(current_user)])
+CONFLICT = "그사이 다른 사람이 수정했습니다."
 
 
 def find(db: Session, model, key):
@@ -76,77 +50,6 @@ def numbers_or_400(text: str) -> list[int]:
         return parse_numbers(text)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-
-
-# ───────── 로그인 ─────────
-
-
-class Login(BaseModel):
-    username: str
-    password: str
-
-
-@public.post("/login")
-def login(body: Login, request: Request, response: Response, db: Db, now: Now):
-    username = body.username.strip()[:50]
-    throttle = request.app.state.throttle
-    if throttle.blocked(username):
-        raise HTTPException(429, "여러 번 틀려서 잠시 막혔습니다. 5분 뒤에 다시 시도하세요.")
-    user = db.scalar(select(User).where(User.username == username))
-    if not verify_password(body.password, user.password_hash if user else None):
-        throttle.fail(username)
-        raise HTTPException(403, "아이디나 비밀번호가 맞지 않습니다.")
-    throttle.reset(username)
-
-    settings = request.app.state.settings
-    token = secrets.token_urlsafe(32)
-    life = timedelta(days=settings.session_days)
-    db.execute(delete(LoginSession).where(LoginSession.expires_at < now))
-    db.add(LoginSession(token_hash=hash_token(token), user_id=user.id, expires_at=now + life))
-    db.commit()
-    response.set_cookie(
-        COOKIE,
-        token,
-        max_age=int(life.total_seconds()),
-        httponly=True,
-        secure=settings.cookie_secure,
-        samesite="strict",
-    )
-    return {"username": user.username}
-
-
-@router.get("/me")
-def me(user: CurrentUser):
-    return {"username": user.username}
-
-
-@router.post("/logout", status_code=204)
-def logout(request: Request, response: Response, db: Db):
-    db.execute(
-        delete(LoginSession).where(LoginSession.token_hash == hash_token(request.cookies[COOKIE]))
-    )
-    db.commit()
-    response.delete_cookie(COOKIE)
-
-
-class PasswordChange(BaseModel):
-    current: str
-    new: str
-
-
-@router.put("/password", status_code=204)
-def change_password(body: PasswordChange, request: Request, user: CurrentUser, db: Db, now: Now):
-    if not verify_password(body.current, user.password_hash):
-        raise HTTPException(403, "현재 비밀번호가 맞지 않습니다.")
-    try:
-        set_password(db, user.username, body.new)  # 모든 기기에서 로그아웃된다
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-    life = timedelta(days=request.app.state.settings.session_days)
-    token_hash = hash_token(request.cookies[COOKIE])
-    db.expire_all()
-    db.add(LoginSession(token_hash=token_hash, user_id=user.id, expires_at=now + life))
-    db.commit()
 
 
 # ───────── 화면용 데이터 ─────────
@@ -169,6 +72,7 @@ def unit_summary(unit: Unit) -> dict:
 def issue_view(issue: Issue) -> dict:
     return {
         "id": issue.id,
+        "version": issue.version,
         "item_id": issue.item_id,
         "item_name": issue.item_name,
         "occurred_on": issue.occurred_on,
@@ -528,8 +432,10 @@ class IssueBody(BaseModel):
     action: Text = ""
     resolved: bool = False
     resolved_on: date | None = None
-    # 남겨 둘 사진. 목록에 없는 기존 사진은 삭제한다.
-    photo_ids: list[str] = []
+    # 지울 사진만 보낸다. 그사이 다른 사람이 추가한 사진은 남는다.
+    removed_photo_ids: list[str] = []
+    # 수정하기 시작할 때의 version. 새 기록이면 null.
+    base_version: int | None = None
 
 
 def path_name(nodes: list[tree.Node], item_id: str, prefix: str = "") -> str | None:
@@ -547,7 +453,10 @@ def save_issue(unit_id: str, issue_id: Uuid, body: IssueBody, db: Db, now: Now):
     """추가와 수정 공용. id를 화면에서 만들어 보내므로 통신이 끊겨 다시 저장해도 중복되지 않는다."""
     unit = find(db, Unit, unit_id)
     issue = db.get(Issue, issue_id)
-    if issue is None:
+    is_new = issue is None
+    if is_new:
+        if body.base_version is not None:
+            raise HTTPException(412, "그사이 다른 사람이 이 기록을 삭제했습니다.")
         issue = Issue(id=issue_id, unit_id=unit_id, item_name="", created_at=now)
     elif issue.unit_id != unit_id:
         raise HTTPException(409, "다른 호기의 기록입니다.")
@@ -560,10 +469,13 @@ def save_issue(unit_id: str, issue_id: Uuid, body: IssueBody, db: Db, now: Now):
     issue.symptom, issue.cause, issue.action = body.symptom, body.cause, body.action
     issue.resolved = body.resolved
     issue.resolved_on = (body.resolved_on or now.date()) if body.resolved else None
+    # 내용이 같으면(통신이 끊겨 같은 저장을 다시 보낸 경우) 충돌로 보지 않는다.
+    if not is_new and body.base_version != issue.version and db.is_modified(issue):
+        raise HTTPException(412, CONFLICT)
     db.add(issue)
     db.flush()
     for photo in issue.photos:
-        if photo.id not in body.photo_ids:
+        if photo.id in body.removed_photo_ids:
             db.delete(photo)
     return finish(db, unit, now)
 
@@ -628,6 +540,7 @@ def get_report(day: date, db: Db):
         "logs": [
             {
                 "id": x.id,
+                "version": x.version,
                 "equipment_id": x.equipment_id,
                 "category": x.category,
                 "units": format_numbers(x.units),
@@ -643,6 +556,8 @@ class ReportPatch(BaseModel):
     end: Time | None = None
     # null을 명시해서 보내면 자동 생성 내용으로 되돌린다.
     edited_report: Annotated[str, StringConstraints(max_length=50000)] | None = None
+    # 수정하기 시작할 때 저장돼 있던 직접 수정본. 자동 생성 상태였으면 null.
+    base_edited_report: str | None = None
 
 
 @router.patch("/reports/{day}")
@@ -656,6 +571,8 @@ def patch_report(day: date, body: ReportPatch, db: Db):
     if body.end:
         info.end = body.end
     if "edited_report" in body.model_fields_set:
+        if info.edited_report not in (body.base_edited_report, body.edited_report):
+            raise HTTPException(412, CONFLICT)
         info.edited_report = body.edited_report
     db.commit()
     return get_report(day, db)
@@ -667,6 +584,10 @@ class LogBody(BaseModel):
     category: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
     units: str = ""
     text: Annotated[Text, StringConstraints(min_length=1)]
+
+
+class LogEdit(LogBody):
+    base_version: int
 
 
 def fill_log(db: Session, log: WorkLog, body: LogBody) -> None:
@@ -686,8 +607,11 @@ def add_log(body: LogBody, db: Db, now: Now):
 
 
 @router.put("/logs/{log_id}", status_code=204)
-def edit_log(log_id: str, body: LogBody, db: Db):
-    fill_log(db, find(db, WorkLog, log_id), body)
+def edit_log(log_id: str, body: LogEdit, db: Db):
+    log = find(db, WorkLog, log_id)
+    fill_log(db, log, body)
+    if body.base_version != log.version and db.is_modified(log):
+        raise HTTPException(412, CONFLICT)
     db.commit()
 
 

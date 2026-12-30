@@ -81,7 +81,10 @@ def test_edited_report_is_kept_until_reset(h, eq, client):
     client.patch(url, json={"end": "20:00"})
     r = client.get(url).json()
     assert (r["text"], r["edited"]) == ("직접 수정", True)
-    r = client.patch(url, json={"edited_report": None}).json()
+    # 직접 수정본이 있는 줄 모르고 저장하면 덮어쓰지 못한다
+    assert client.patch(url, json={"edited_report": "다른 사람"}).status_code == 412
+    reset = {"edited_report": None, "base_edited_report": "직접 수정"}
+    r = client.patch(url, json=reset).json()
     assert "추가 작업" in r["text"] and r["text"].startswith("12/28(월) 09:00~20:00")
     assert client.patch(url, json={"start": "25:00"}).status_code == 422
 
@@ -89,8 +92,10 @@ def test_edited_report_is_kept_until_reset(h, eq, client):
 def test_edit_and_delete_log(h, eq, client):
     lid = log(client, eq, "작업", "1")
     body = {"date": "2026-12-28", "equipment_id": eq, "category": "검토", "text": "변경"}
+    body["base_version"] = 1
     assert client.put(f"/api/logs/{lid}", json={**body, "units": "x"}).status_code == 400
     assert client.put(f"/api/logs/{lid}", json=body).status_code == 204
     assert "  > 검토\n   : 변경" in h.report()
+    assert client.put(f"/api/logs/{lid}", json={**body, "text": "또 변경"}).status_code == 412
     client.delete(f"/api/logs/{lid}")
     assert "변경" not in h.report()

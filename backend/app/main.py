@@ -4,12 +4,15 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
-from . import api
+from . import accounts, api
 from .auth import LoginThrottle, set_password
 from .config import Settings
 from .db import make_engine, migrate
+from .deps import OWNER
 from .models import User
 
 MAX_BODY = 30 * 1024 * 1024
@@ -29,8 +32,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = make_engine(settings.db_url)
         migrate(engine)
         with Session(engine) as db, db.begin():
-            if settings.admin_username and not db.scalar(select(func.count(User.id))):
-                set_password(db, settings.admin_username, settings.admin_password)
+            has_owner = db.scalar(select(func.count(User.id)).where(User.role == OWNER))
+            if settings.admin_username and not has_owner:
+                set_password(db, settings.admin_username, settings.admin_password).role = OWNER
         app.state.engine = engine
         yield
         engine.dispose()
@@ -40,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.tz = ZoneInfo(settings.timezone)
     app.state.throttle = LoginThrottle()
+    app.state.signup_throttle = LoginThrottle(limit=20, window=3600)
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -60,7 +65,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response.headers.setdefault("Cache-Control", "no-store")
         return response
 
-    app.include_router(api.public, prefix="/api")
+    @app.exception_handler(StaleDataError)
+    def stale(request: Request, exc: StaleDataError):
+        return JSONResponse({"detail": api.CONFLICT}, 412)
+
+    @app.exception_handler(IntegrityError)
+    def collided(request: Request, exc: IntegrityError):
+        # 예: 하위 항목을 추가하는 순간 다른 사람이 상위 항목을 삭제한 경우
+        message = "다른 사람의 변경과 겹쳤습니다. 화면을 새로 고친 뒤 다시 시도하세요."
+        return JSONResponse({"detail": message}, 409)
+
+    app.include_router(accounts.public, prefix="/api")
+    app.include_router(accounts.account, prefix="/api")
     app.include_router(api.router, prefix="/api")
 
     @app.get("/healthz")

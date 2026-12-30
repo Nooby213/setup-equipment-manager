@@ -6,11 +6,11 @@ def test_everything_needs_login(anon):
 
 def test_every_private_route_is_guarded(anon):
     """새 API를 추가할 때 로그인 확인을 빠뜨리지 않았는지 전체 경로로 확인한다."""
-    from app import api
+    from app import accounts, api
 
     dummy = "00000000-0000-0000-0000-000000000000"
     checked = 0
-    for route in api.router.routes:
+    for route in [*api.router.routes, *accounts.account.routes]:
         path = "/api" + route.path
         for part in route.path.split("/"):
             if part.startswith("{"):
@@ -38,7 +38,7 @@ def test_change_password(client):
     assert client.put("/api/password", json=body).status_code == 400
     body["new"] = "battery-staple"
     assert client.put("/api/password", json=body).status_code == 204
-    assert client.get("/api/me").json() == {"username": "tester"}
+    assert client.get("/api/me").json()["username"] == "tester"
     client.cookies.clear()
     for password, code in (("correct-horse", 403), ("battery-staple", 200)):
         r = client.post("/api/login", json={"username": "tester", "password": password})

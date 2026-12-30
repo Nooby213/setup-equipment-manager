@@ -1,4 +1,4 @@
-import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 export type State = 'None' | 'Doing' | 'Done';
 export type Status = State | 'Issue';
@@ -34,6 +34,7 @@ export interface Equipment {
 
 export interface Issue {
   id: string;
+  version: number;
   item_id: string | null;
   item_name: string;
   occurred_on: string;
@@ -63,6 +64,7 @@ export interface Template {
 
 export interface WorkLog {
   id: string;
+  version: number;
   equipment_id: string;
   category: string;
   units: string;
@@ -76,6 +78,16 @@ export interface Report {
   edited: boolean;
   text: string;
   logs: WorkLog[];
+}
+
+export type Role = 'owner' | 'editor' | 'viewer';
+
+export interface User {
+  id: string;
+  username: string;
+  nickname: string;
+  /** null이면 아직 초대받지 않은 상태 */
+  role: Role | null;
 }
 
 export interface Owner {
@@ -133,6 +145,20 @@ export function fileForm(file: Blob, name: string): FormData {
 // PC와 폰에서 같이 열어 두어도 맞춰지도록 주기적으로, 그리고 화면으로 돌아올 때 다시 읽는다.
 // 더 자주 읽으면 Neon 무료 사용량(전송량)을 빨리 쓴다.
 const LIVE = { refetchInterval: 30_000 };
+/** 같이 보고 있는 호기 화면은 내용이 작아 더 자주 읽는다. */
+const LIVE_UNIT = { refetchInterval: 10_000 };
+
+export const meQuery = queryOptions({
+  queryKey: ['me'],
+  queryFn: () => api<User>('GET', '/me'),
+  ...LIVE,
+});
+export const membersQuery = queryOptions({
+  queryKey: ['members'],
+  queryFn: () => api<User[]>('GET', '/members'),
+});
+/** 보기 권한만 있으면 false. 서버도 같은 기준으로 막는다. */
+export const useCanEdit = () => useQuery(meQuery).data?.role !== 'viewer';
 
 export const equipmentsQuery = queryOptions({
   queryKey: ['equipments'],
@@ -143,7 +169,7 @@ export const unitQuery = (id: string) =>
   queryOptions({
     queryKey: ['unit', id],
     queryFn: () => api<Unit>('GET', `/units/${id}`),
-    ...LIVE,
+    ...LIVE_UNIT,
   });
 export const templateQuery = (id: string) =>
   queryOptions({

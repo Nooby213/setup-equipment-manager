@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { type ItemNode, type Owner, type State, useOwnerAction } from './api';
+import { type ItemNode, type Owner, type State, useCanEdit, useOwnerAction } from './api';
 import { Badge, useUi } from './ui';
 
 const NAMES_HINT = '쉼표로 여러 개를 한 번에 추가할 수 있습니다.';
@@ -18,6 +18,7 @@ export function ItemTree(props: {
   // 응답을 기다리는 동안 누른 결과를 먼저 보여 준다.
   const [pending, setPending] = useState<Record<string, State>>({});
   const isUnit = owner.type === 'unit';
+  const canEdit = useCanEdit();
 
   const run = (method: string, path: string, body?: unknown) =>
     action.mutateAsync({ method, path, body }).catch(ui.fail);
@@ -125,6 +126,7 @@ export function ItemTree(props: {
                 <input
                   type="checkbox"
                   checked={state === 'Done'}
+                  disabled={!canEdit}
                   ref={(el) => {
                     if (el) el.indeterminate = mixed;
                   }}
@@ -144,22 +146,25 @@ export function ItemTree(props: {
               <button
                 type="button"
                 className="tap"
+                disabled={!canEdit}
                 aria-label={`${node.name} 상태 변경`}
                 onClick={(e) => stateMenu(node, e.currentTarget.getBoundingClientRect())}
               >
                 <Badge status={node.status === 'Issue' ? 'Issue' : state} />
               </button>
             )}
-            <button
-              type="button"
-              className="tap more"
-              aria-label={`${node.name} 편집`}
-              onClick={(e) =>
-                editMenu(node, index, nodes.length, e.currentTarget.getBoundingClientRect())
-              }
-            >
-              ⋯
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                className="tap more"
+                aria-label={`${node.name} 편집`}
+                onClick={(e) =>
+                  editMenu(node, index, nodes.length, e.currentTarget.getBoundingClientRect())
+                }
+              >
+                ⋯
+              </button>
+            )}
           </div>
           {hasChildren && !closed && <ul>{rows(node.children, depth + 1)}</ul>}
         </li>
@@ -169,10 +174,14 @@ export function ItemTree(props: {
   return (
     <>
       <div className="toolbar">
-        <button type="button" className="btn" onClick={() => add()}>
-          + 항목 추가
-        </button>
-        {props.actions}
+        {canEdit && (
+          <>
+            <button type="button" className="btn" onClick={() => add()}>
+              + 항목 추가
+            </button>
+            {props.actions}
+          </>
+        )}
         <span className="grow" />
         <button type="button" className="btn small" onClick={() => setCollapsed(new Set())}>
           전체 펼치기
@@ -188,7 +197,7 @@ export function ItemTree(props: {
       {items.length ? (
         <ul className="tree">{rows(items, 0)}</ul>
       ) : (
-        <p className="empty">항목이 없습니다. &lsquo;+ 항목 추가&rsquo;로 시작하세요.</p>
+        <p className="empty">항목이 없습니다.</p>
       )}
     </>
   );
