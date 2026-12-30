@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from app import api
+from app import deps
 from app.config import Settings
 from app.db import make_engine
 from app.main import create_app
@@ -46,7 +46,7 @@ def anon(tmp_path, clock, database_url):
             cookie_secure=False,
         )
     )
-    app.dependency_overrides[api.now_local] = lambda: clock.now
+    app.dependency_overrides[deps.now_local] = lambda: clock.now
     with TestClient(app) as client:
         yield client
 

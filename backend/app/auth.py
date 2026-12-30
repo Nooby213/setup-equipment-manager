@@ -44,6 +44,7 @@ def hash_token(token: str) -> str:
 
 
 def set_password(db: Session, username: str, password: str) -> User:
+    """비밀번호를 바꾼다. 없는 아이디면 권한 없는 계정을 새로 만든다."""
     username = username.strip()
     if not username:
         raise ValueError("아이디를 입력하세요.")
@@ -51,7 +52,7 @@ def set_password(db: Session, username: str, password: str) -> User:
         raise ValueError(f"비밀번호는 {MIN_PASSWORD}자 이상이어야 합니다.")
     user = db.scalar(select(User).where(User.username == username))
     if user is None:
-        user = User(username=username)
+        user = User(username=username, nickname=username)
         db.add(user)
     else:
         db.execute(delete(LoginSession).where(LoginSession.user_id == user.id))

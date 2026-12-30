@@ -29,7 +29,7 @@ class Node:
 
 
 def build(items: Iterable[Item]) -> list[Node]:
-    items = sorted(items, key=lambda i: i.position)
+    items = sorted(items, key=lambda i: (i.position, i.id))
     nodes = {i.id: Node(i) for i in items}
     roots = []
     for i in items:

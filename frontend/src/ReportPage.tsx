@@ -1,7 +1,16 @@
 import { useQuery } from '@tanstack/react-query';
 import { type FormEvent, useEffect, useState } from 'react';
 import { useBlocker, useSearchParams } from 'react-router';
-import { api, equipmentsQuery, type Report, reportQuery, useAction, type WorkLog } from './api';
+import {
+  api,
+  ApiError,
+  equipmentsQuery,
+  type Report,
+  reportQuery,
+  useAction,
+  useCanEdit,
+  type WorkLog,
+} from './api';
 import { useUi } from './ui';
 import { addDays, copyText, lastEquipment, today } from './util';
 
@@ -47,10 +56,32 @@ export function ReportPage() {
 
 function Preview({ report }: { report: Report }) {
   const ui = useUi();
+  const canEdit = useCanEdit();
   const [draft, setDraft] = useState<string | null>(null);
-  const save = useAction((edited_report: string | null) =>
-    api('PATCH', `/reports/${report.date}`, { edited_report }),
+  // 수정을 시작할 때 저장돼 있던 직접 수정본. 그사이 다른 사람이 고쳤는지 서버가 비교한다.
+  const [base, setBase] = useState<string | null>(null);
+  const saved = report.edited ? report.text : null;
+  const save = useAction((v: { edited_report: string | null; base_edited_report: string | null }) =>
+    api('PATCH', `/reports/${report.date}`, v),
   );
+  const submit = async (text: string, from: string | null): Promise<void> => {
+    try {
+      await save.mutateAsync({ edited_report: text, base_edited_report: from });
+      setDraft(null);
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 412)) return ui.fail(e);
+      const latest = await api<Report>('GET', `/reports/${report.date}`).catch(() => null);
+      if (!latest) return ui.fail(e);
+      const ok = await ui.confirm({
+        title: '그사이 다른 사람이 보고서를 수정했습니다',
+        message: `지금 저장된 내용\n${latest.text}\n\n내가 쓴 내용으로 바꿀까요?`,
+        ok: '내 내용으로 저장',
+        cancel: '계속 수정',
+        danger: true,
+      });
+      if (ok) await submit(text, latest.edited ? latest.text : null);
+    }
+  };
   const dirty = draft !== null && draft !== report.text;
   const blocker = useBlocker(dirty);
   useEffect(() => {
@@ -69,7 +100,7 @@ function Preview({ report }: { report: Report }) {
   const reset = async () => {
     const message = '직접 수정한 내용을 버리고 자동으로 다시 만들까요?';
     if (await ui.confirm({ title: '되돌리기', message, ok: '다시 만들기', danger: true }))
-      save.mutate(null, { onError: ui.fail });
+      save.mutate({ edited_report: null, base_edited_report: saved }, { onError: ui.fail });
   };
 
   if (draft !== null)
@@ -90,11 +121,7 @@ function Preview({ report }: { report: Report }) {
             type="button"
             className="btn primary"
             disabled={save.isPending}
-            onClick={() =>
-              dirty
-                ? save.mutate(draft, { onSuccess: () => setDraft(null), onError: ui.fail })
-                : setDraft(null)
-            }
+            onClick={() => (dirty ? submit(draft, base) : setDraft(null))}
           >
             저장
           </button>
@@ -107,16 +134,25 @@ function Preview({ report }: { report: Report }) {
       {report.edited && (
         <p className="notice">
           직접 수정한 보고서입니다. 이후 변경은 자동으로 반영되지 않습니다.
-          <button type="button" className="btn small" onClick={reset}>
+          <button type="button" className="btn small" hidden={!canEdit} onClick={reset}>
             자동 내용으로 되돌리기
           </button>
         </p>
       )}
       <pre className="report-text">{report.text}</pre>
       <div className="actions">
-        <button type="button" className="btn" onClick={() => setDraft(report.text)}>
-          직접 수정
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setBase(saved);
+              setDraft(report.text);
+            }}
+          >
+            직접 수정
+          </button>
+        )}
         <button
           type="button"
           className="btn primary"
@@ -137,6 +173,7 @@ function Preview({ report }: { report: Report }) {
 
 function Inputs({ report }: { report: Report }) {
   const ui = useUi();
+  const canEdit = useCanEdit();
   const equipments = useQuery(equipmentsQuery).data ?? [];
   const [editing, setEditing] = useState<WorkLog | null>(null);
   const patch = useAction((body: { start?: string; end?: string }) =>
@@ -152,6 +189,7 @@ function Inputs({ report }: { report: Report }) {
         type="time"
         key={report[key]}
         defaultValue={report[key]}
+        disabled={!canEdit}
         onBlur={(e) => {
           const value = e.target.value;
           if (value && value !== report[key]) patch.mutate({ [key]: value }, { onError: ui.fail });
@@ -179,12 +217,18 @@ function Inputs({ report }: { report: Report }) {
               {log.units && `${log.units}호기 `}
               {log.text}
             </div>
-            <button type="button" className="btn small" onClick={() => setEditing(log)}>
+            <button
+              type="button"
+              className="btn small"
+              hidden={!canEdit}
+              onClick={() => setEditing(log)}
+            >
               수정
             </button>
             <button
               type="button"
               className="btn small"
+              hidden={!canEdit}
               onClick={async () => {
                 const message = `'${log.text}' 작업을 삭제할까요?`;
                 if (!(await ui.confirm({ title: '작업 삭제', message, ok: '삭제', danger: true })))
@@ -198,7 +242,7 @@ function Inputs({ report }: { report: Report }) {
           </li>
         ))}
       </ul>
-      {equipments.length > 0 ? (
+      {!canEdit ? null : equipments.length > 0 ? (
         <LogForm
           key={editing?.id ?? 'new'}
           date={report.date}
@@ -226,7 +270,9 @@ function LogForm(props: {
   const [units, setUnits] = useState(log?.units ?? '');
   const [text, setText] = useState(log?.text ?? '');
   const save = useAction((body: unknown) =>
-    log ? api('PUT', `/logs/${log.id}`, body) : api('POST', '/logs', body),
+    log
+      ? api('PUT', `/logs/${log.id}`, { ...(body as object), base_version: log.version })
+      : api('POST', '/logs', body),
   );
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -279,6 +325,9 @@ function LogForm(props: {
       </label>
       <p className="error" role="alert">
         {save.error?.message}
+        {save.error instanceof ApiError &&
+          save.error.status === 412 &&
+          ' 취소한 뒤 바뀐 내용을 확인하고 다시 수정하세요.'}
       </p>
       <div className="actions">
         {log && (

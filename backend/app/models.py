@@ -20,7 +20,10 @@ class User(Base):
     __tablename__ = "users"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     username: Mapped[str] = mapped_column(String(50), unique=True)
+    nickname: Mapped[str] = mapped_column(String(50), unique=True)
     password_hash: Mapped[str] = mapped_column(String(200))
+    # owner(관리자) / editor(편집) / viewer(보기). 없으면 가입만 하고 아직 초대받지 않은 상태다.
+    role: Mapped[str | None] = mapped_column(String(10))
 
 
 class LoginSession(Base):
@@ -88,6 +91,9 @@ class Issue(Base):
     resolved: Mapped[bool] = mapped_column(default=False)
     resolved_on: Mapped[date | None] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(DateTime)
+    # 다른 사람이 먼저 고친 내용을 모르고 덮어쓰지 않도록, 저장할 때마다 1씩 늘어난다.
+    version: Mapped[int] = mapped_column()
+    __mapper_args__ = {"version_id_col": version}
     unit: Mapped[Unit] = relationship(back_populates="issues")
     photos: Mapped[list["Photo"]] = relationship(order_by="Photo.position", passive_deletes=True)
 
@@ -122,6 +128,8 @@ class WorkLog(Base):
     units: Mapped[list[int]] = mapped_column(JSON, default=list)
     text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime)
+    version: Mapped[int] = mapped_column()
+    __mapper_args__ = {"version_id_col": version}
 
 
 class DayInfo(Base):

@@ -10,6 +10,7 @@ import {
   type UnitSummary,
   unitQuery,
   useAction,
+  useCanEdit,
 } from './api';
 import { IssueForm, IssueList } from './Issues';
 import { ItemTree } from './ItemTree';
@@ -60,7 +61,7 @@ export function Workspace() {
       </section>
 
       <section className="pane checklist" aria-label="체크리스트">
-        {!unitId && <p className="empty">왼쪽 위 &lsquo;+ 호기 추가&rsquo;로 시작하세요.</p>}
+        {!unitId && <p className="empty">아직 호기가 없습니다.</p>}
         {unitId && !u && <p className="empty">{unit.error?.message ?? '불러오는 중...'}</p>}
         {u && (
           <>
@@ -124,6 +125,7 @@ function UnitList(props: {
 }) {
   const { list, eq, current } = props;
   const ui = useUi();
+  const canEdit = useCanEdit();
   const navigate = useNavigate();
   const [adding, setAdding] = useState<Owner | null>(null);
   const act = useAction((v: { method: string; id: string; body?: unknown }) =>
@@ -175,16 +177,18 @@ function UnitList(props: {
             </option>
           ))}
         </select>
-        <button
-          type="button"
-          className="btn primary"
-          onClick={() => {
-            const last = eq.units.at(-1);
-            setAdding(last ? { type: 'unit', id: last.id } : { type: 'template', id: eq.id });
-          }}
-        >
-          + 호기 추가
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => {
+              const last = eq.units.at(-1);
+              setAdding(last ? { type: 'unit', id: last.id } : { type: 'template', id: eq.id });
+            }}
+          >
+            + 호기 추가
+          </button>
+        )}
       </div>
       {eq.units.length === 0 && <p className="empty">아직 호기가 없습니다.</p>}
       <ul className="cards">
@@ -205,6 +209,7 @@ function UnitList(props: {
             <button
               type="button"
               className="tap more"
+              hidden={!canEdit}
               aria-label={`${u.number}호기 메뉴`}
               onClick={(e) =>
                 ui.menu(

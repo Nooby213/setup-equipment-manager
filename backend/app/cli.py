@@ -4,11 +4,14 @@ import argparse
 import getpass
 import sys
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .auth import set_password
 from .config import Settings
 from .db import make_engine, migrate
+from .deps import OWNER
+from .models import User
 
 
 def main() -> None:
@@ -26,7 +29,10 @@ def main() -> None:
     migrate(engine)
     try:
         with Session(engine) as db, db.begin():
-            set_password(db, args.username, password)
+            user = set_password(db, args.username, password)
+            # 관리자가 아직 없으면 이 계정이 관리자가 된다. 다른 계정은 앱에서 초대한다.
+            if not db.scalar(select(func.count(User.id)).where(User.role == OWNER)):
+                user.role = OWNER
     except ValueError as e:
         sys.exit(str(e))
     print("저장했습니다.")
