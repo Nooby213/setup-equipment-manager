@@ -11,7 +11,7 @@ import {
   useCanEdit,
   type WorkLog,
 } from './api';
-import { useUi } from './ui';
+import { PageHead, Panel, useUi } from './ui';
 import { addDays, copyText, lastEquipment, today } from './util';
 
 const CATEGORIES = ['설비 셋업', '프로그램 수정', '검토'];
@@ -24,26 +24,32 @@ export function ReportPage() {
 
   return (
     <main className="page report">
-      <h1>일일 보고서</h1>
-      <div className="row dates">
-        <button type="button" className="btn" aria-label="하루 전" onClick={() => go(addDays(date, -1))}>
-          ‹
-        </button>
-        <input
-          type="date"
-          aria-label="날짜"
-          value={date}
-          onChange={(e) => go(e.target.value)}
-        />
-        <button type="button" className="btn" aria-label="하루 뒤" onClick={() => go(addDays(date, 1))}>
-          ›
-        </button>
-        <button type="button" className="btn" onClick={() => go(today())}>
-          오늘
-        </button>
-      </div>
+      <PageHead title="일일 보고서" sub="체크리스트와 문제 기록으로 자동 작성됩니다.">
+        <div className="row dates head-actions">
+          <button
+            type="button"
+            className="btn"
+            aria-label="하루 전"
+            onClick={() => go(addDays(date, -1))}
+          >
+            ‹
+          </button>
+          <input type="date" aria-label="날짜" value={date} onChange={(e) => go(e.target.value)} />
+          <button
+            type="button"
+            className="btn"
+            aria-label="하루 뒤"
+            onClick={() => go(addDays(date, 1))}
+          >
+            ›
+          </button>
+          <button type="button" className="btn" onClick={() => go(today())}>
+            오늘
+          </button>
+        </div>
+      </PageHead>
       {report.data ? (
-        <div className="report-cols" key={date}>
+        <div className="cols" key={date}>
           <Preview report={report.data} />
           <Inputs report={report.data} />
         </div>
@@ -105,7 +111,7 @@ function Preview({ report }: { report: Report }) {
 
   if (draft !== null)
     return (
-      <section>
+      <Panel icon="report" title="보고서 수정">
         <textarea
           className="report-text"
           aria-label="보고서 내용"
@@ -126,11 +132,11 @@ function Preview({ report }: { report: Report }) {
             저장
           </button>
         </div>
-      </section>
+      </Panel>
     );
 
   return (
-    <section>
+    <Panel icon="report" title="보고서 미리보기">
       {report.edited && (
         <p className="notice">
           직접 수정한 보고서입니다. 이후 변경은 자동으로 반영되지 않습니다.
@@ -167,7 +173,7 @@ function Preview({ report }: { report: Report }) {
           보고서 복사
         </button>
       </div>
-    </section>
+    </Panel>
   );
 }
 
@@ -199,61 +205,65 @@ function Inputs({ report }: { report: Report }) {
   );
 
   return (
-    <section>
-      <h2>근무 시간</h2>
-      <div className="row">
-        {time('start', '시작')}
-        {time('end', '종료')}
-      </div>
-      <h2>추가 작업</h2>
-      <p className="muted">체크리스트에 없는 작업을 보고서에 넣습니다.</p>
-      <ul className="cards">
-        {report.logs.map((log) => (
-          <li key={log.id} className="card log">
-            <div className="grow">
-              <div className="muted">
-                {name(log.equipment_id)} &gt; {log.category}
+    <div className="stack">
+      <Panel icon="clock" title="근무 시간">
+        <div className="row">
+          {time('start', '시작')}
+          {time('end', '종료')}
+        </div>
+      </Panel>
+      <Panel icon="tool" title="추가 작업">
+        <p className="muted">체크리스트에 없는 작업을 보고서에 넣습니다.</p>
+        <ul className="lines">
+          {report.logs.map((log) => (
+            <li key={log.id} className="row">
+              <div className="grow">
+                <div className="muted">
+                  {name(log.equipment_id)} &gt; {log.category}
+                </div>
+                {log.units && `${log.units}호기 `}
+                {log.text}
               </div>
-              {log.units && `${log.units}호기 `}
-              {log.text}
-            </div>
-            <button
-              type="button"
-              className="btn small"
-              hidden={!canEdit}
-              onClick={() => setEditing(log)}
-            >
-              수정
-            </button>
-            <button
-              type="button"
-              className="btn small"
-              hidden={!canEdit}
-              onClick={async () => {
-                const message = `'${log.text}' 작업을 삭제할까요?`;
-                if (!(await ui.confirm({ title: '작업 삭제', message, ok: '삭제', danger: true })))
-                  return;
-                if (editing?.id === log.id) setEditing(null);
-                remove.mutate(log.id, { onError: ui.fail });
-              }}
-            >
-              삭제
-            </button>
-          </li>
-        ))}
-      </ul>
-      {!canEdit ? null : equipments.length > 0 ? (
-        <LogForm
-          key={editing?.id ?? 'new'}
-          date={report.date}
-          equipments={equipments}
-          log={editing}
-          onDone={() => setEditing(null)}
-        />
-      ) : (
-        <p className="empty">설비를 먼저 추가하세요.</p>
-      )}
-    </section>
+              <button
+                type="button"
+                className="btn small"
+                hidden={!canEdit}
+                onClick={() => setEditing(log)}
+              >
+                수정
+              </button>
+              <button
+                type="button"
+                className="btn small"
+                hidden={!canEdit}
+                onClick={async () => {
+                  const message = `'${log.text}' 작업을 삭제할까요?`;
+                  if (
+                    !(await ui.confirm({ title: '작업 삭제', message, ok: '삭제', danger: true }))
+                  )
+                    return;
+                  if (editing?.id === log.id) setEditing(null);
+                  remove.mutate(log.id, { onError: ui.fail });
+                }}
+              >
+                삭제
+              </button>
+            </li>
+          ))}
+        </ul>
+        {!canEdit ? null : equipments.length > 0 ? (
+          <LogForm
+            key={editing?.id ?? 'new'}
+            date={report.date}
+            equipments={equipments}
+            log={editing}
+            onDone={() => setEditing(null)}
+          />
+        ) : (
+          <p className="empty">설비를 먼저 추가하세요.</p>
+        )}
+      </Panel>
+    </div>
   );
 }
 
@@ -287,7 +297,7 @@ function LogForm(props: {
     );
   };
   return (
-    <form className="card" onSubmit={submit}>
+    <form onSubmit={submit}>
       <div className="row">
         <label className="grow">
           설비

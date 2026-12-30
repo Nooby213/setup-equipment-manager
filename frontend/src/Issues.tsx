@@ -27,7 +27,7 @@ export function IssueList({ unit }: { unit: Unit }) {
                 <span className="grow">
                   {i.occurred_on} · {i.item_name || '호기 전체'}
                 </span>
-                <span className={i.resolved ? 's-Done' : 's-Issue'}>
+                <span className={`badge ${i.resolved ? 's-Done' : 's-Issue'}`}>
                   {i.resolved ? '해결' : '미해결'}
                 </span>
               </div>
@@ -181,7 +181,9 @@ export function IssueForm(props: { unit: Unit; issueId: string; itemId: string |
         await api('PUT', `/issues/${id}/photos/${photo.id}`, fileForm(photo.blob, 'photo.jpg'));
         URL.revokeObjectURL(photo.url);
         setAdded((old) => old.filter((p) => p !== photo));
-        setIssue((old) => old && { ...old, photos: [...old.photos, { id: photo.id, stored: true }] });
+        setIssue(
+          (old) => old && { ...old, photos: [...old.photos, { id: photo.id, stored: true }] },
+        );
       }
       dirty.current = false;
       await client.invalidateQueries({ queryKey: unitQuery(unit.id).queryKey });
@@ -292,7 +294,11 @@ export function IssueForm(props: { unit: Unit; issueId: string; itemId: string |
         </label>
         <label>
           원인
-          <textarea rows={2} value={issue.cause} onChange={(e) => change({ cause: e.target.value })} />
+          <textarea
+            rows={2}
+            value={issue.cause}
+            onChange={(e) => change({ cause: e.target.value })}
+          />
         </label>
         <label>
           조치 내용
@@ -308,7 +314,10 @@ export function IssueForm(props: { unit: Unit; issueId: string; itemId: string |
               type="checkbox"
               checked={issue.resolved}
               onChange={(e) =>
-                change({ resolved: e.target.checked, resolved_on: e.target.checked ? today() : null })
+                change({
+                  resolved: e.target.checked,
+                  resolved_on: e.target.checked ? today() : null,
+                })
               }
             />
             해결됨
@@ -374,7 +383,9 @@ export function IssueForm(props: { unit: Unit; issueId: string; itemId: string |
         </div>
         {picker(camera, true)}
         {picker(album, false)}
-        <p className="muted desktop" hidden={!canEdit}>사진을 끌어다 놓거나 캡처 후 Ctrl+V로도 넣을 수 있습니다.</p>
+        <p className="muted desktop" hidden={!canEdit}>
+          사진을 끌어다 놓거나 캡처 후 Ctrl+V로도 넣을 수 있습니다.
+        </p>
       </fieldset>
       <p className="error" role="alert">
         {error}

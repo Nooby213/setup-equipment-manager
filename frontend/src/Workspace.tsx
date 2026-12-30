@@ -6,6 +6,7 @@ import {
   ApiError,
   type Equipment,
   equipmentsQuery,
+  type ItemNode,
   type Owner,
   type UnitSummary,
   unitQuery,
@@ -13,9 +14,10 @@ import {
   useCanEdit,
 } from './api';
 import { IssueForm, IssueList } from './Issues';
+import { Icon } from './icons';
 import { ItemTree } from './ItemTree';
 import { Badge, Bar, Modal, useUi } from './ui';
-import { lastEquipment, percent, useWide } from './util';
+import { daysLeft, lastEquipment, percent, STATUS_TEXT, useWide } from './util';
 
 /** PC는 호기 목록 / 체크리스트 / 문제 기록 3단, 폰은 주소에 맞는 한 화면만 보여 준다. */
 export function Workspace() {
@@ -24,6 +26,8 @@ export function Workspace() {
   const [search] = useSearchParams();
   const navigate = useNavigate();
   const wide = useWide();
+  const canEdit = useCanEdit();
+  const [dueOpen, setDueOpen] = useState(false);
   const equipments = useQuery(equipmentsQuery);
   const unit = useQuery({ ...unitQuery(unitId ?? ''), enabled: !!unitId });
 
@@ -38,10 +42,18 @@ export function Workspace() {
   if (unit.error instanceof ApiError && unit.error.status === 404)
     return <Navigate to="/" replace />;
   if (!list)
-    return <p className="empty">{equipments.error ? equipments.error.message : '불러오는 중...'}</p>;
+    return (
+      <p className="empty">{equipments.error ? equipments.error.message : '불러오는 중...'}</p>
+    );
   if (wide && !unitId && eq?.units[0]) return <Navigate to={`/units/${eq.units[0].id}`} replace />;
 
-  const view = !unitId ? 'list' : issueId ? 'form' : pathname.endsWith('/issues') ? 'issues' : 'check';
+  const view = !unitId
+    ? 'list'
+    : issueId
+      ? 'form'
+      : pathname.endsWith('/issues')
+        ? 'issues'
+        : 'check';
   const base = `/units/${unitId}`;
   const u = unit.data;
 
@@ -61,6 +73,7 @@ export function Workspace() {
       </section>
 
       <section className="pane checklist" aria-label="체크리스트">
+        {dueOpen && u && <DueForm unit={u} onClose={() => setDueOpen(false)} />}
         {!unitId && <p className="empty">아직 호기가 없습니다.</p>}
         {unitId && !u && <p className="empty">{unit.error?.message ?? '불러오는 중...'}</p>}
         {u && (
@@ -69,21 +82,40 @@ export function Workspace() {
               <Link className="back" to="/" aria-label="호기 목록으로">
                 ‹
               </Link>
-              <h1>{u.number}호기 셋업</h1>
+              <div className="grow">
+                <h1>
+                  {u.equipment_name} {u.number}호기 셋업
+                </h1>
+                <p className="muted">
+                  {u.done} / {u.total} 완료 · 최종 수정{' '}
+                  {u.updated_at.slice(0, 16).replace('T', ' ')}
+                </p>
+              </div>
               <Badge status={u.status} />
               <b className="percent">{percent(u)}%</b>
             </header>
             <Bar x={u} />
-            <p className="muted">
-              {u.equipment_name} · {u.done} / {u.total} 완료 · 최종 수정{' '}
-              {u.updated_at.slice(0, 16).replace('T', ' ')}
-            </p>
+            {(canEdit || u.due_on) && (
+              <button
+                type="button"
+                className="card due-row"
+                disabled={!canEdit}
+                onClick={() => setDueOpen(true)}
+              >
+                <Icon name="clock" />
+                <span className="grow">마감일 {u.due_on ? <b>{u.due_on}</b> : '없음'}</span>
+                <Due unit={u} />
+                {canEdit && <span className="link">{u.due_on ? '변경' : '지정'}</span>}
+              </button>
+            )}
+            {u.items.length > 0 && <Steps items={u.items} />}
             <Tabs base={base} issues={view === 'issues'} open={u.open_issues} />
             <div className="check-body">
               <ItemTree
                 key={u.id}
                 owner={{ type: 'unit', id: u.id }}
                 items={u.items}
+                title="체크리스트"
                 onIssue={(id) => navigate(`${base}/issues/new?item=${id}`)}
               />
             </div>
@@ -103,6 +135,89 @@ export function Workspace() {
         {u && !issueId && <IssueList unit={u} />}
       </section>
     </main>
+  );
+}
+
+/** 큰 항목별 진행 단계. 누르면 아래 체크리스트의 그 항목으로 이동한다. */
+const Steps = ({ items }: { items: ItemNode[] }) => (
+  <ol className="card steps" aria-label="큰 항목별 진행 단계">
+    {items.map((item, i) => (
+      <li key={item.id} className={`s-${item.status}`}>
+        <button
+          type="button"
+          title={item.name}
+          aria-label={`${item.name} ${STATUS_TEXT[item.status]}, 항목으로 이동`}
+          onClick={() => {
+            const row = document.getElementById(`item-${item.id}`);
+            row?.scrollIntoView({ block: 'center' });
+            row?.animate([{ background: '#17305c' }, {}], 1200);
+          }}
+        >
+          <span className="dot">
+            {item.status === 'Done' ? (
+              <Icon name="check" />
+            ) : item.status === 'Issue' ? (
+              <Icon name="alert" />
+            ) : (
+              i + 1
+            )}
+          </span>
+          <span className="step-name">{item.name}</span>
+        </button>
+      </li>
+    ))}
+  </ol>
+);
+
+/** 남은 날짜. 끝나지 않았는데 마감일이 지난 호기는 빨간색으로 보인다. */
+function Due({ unit }: { unit: UnitSummary }) {
+  if (!unit.due_on || unit.status === 'Done') return null;
+  const left = daysLeft(unit.due_on);
+  const tone = left < 0 ? 'Issue' : left <= 3 ? 'Doing' : 'None';
+  const text = left < 0 ? `${-left}일 지남` : left === 0 ? '오늘 마감' : `D-${left}`;
+  return <span className={`badge s-${tone}`}>{text}</span>;
+}
+
+function DueForm({ unit, onClose }: { unit: UnitSummary; onClose: () => void }) {
+  const [due, setDue] = useState(unit.due_on ?? '');
+  const save = useAction((due_on: string | null) => api('PATCH', `/units/${unit.id}`, { due_on }));
+  return (
+    <Modal onClose={onClose} label="마감일 지정">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate(due, { onSuccess: onClose });
+        }}
+      >
+        <h2>{unit.number}호기 마감일</h2>
+        <label>
+          마감일
+          <input type="date" required value={due} onChange={(e) => setDue(e.target.value)} />
+        </label>
+        <p className="error" role="alert">
+          {save.error?.message}
+        </p>
+        <div className="actions">
+          {unit.due_on ? (
+            <button
+              type="button"
+              className="btn danger-text"
+              disabled={save.isPending}
+              onClick={() => save.mutate(null, { onSuccess: onClose })}
+            >
+              마감일 지우기
+            </button>
+          ) : (
+            <button type="button" className="btn" onClick={onClose}>
+              취소
+            </button>
+          )}
+          <button className="btn primary" disabled={save.isPending}>
+            저장
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -128,6 +243,7 @@ function UnitList(props: {
   const canEdit = useCanEdit();
   const navigate = useNavigate();
   const [adding, setAdding] = useState<Owner | null>(null);
+  const [due, setDue] = useState<UnitSummary | null>(null);
   const act = useAction((v: { method: string; id: string; body?: unknown }) =>
     api(v.method, `/units/${v.id}`, v.body),
   );
@@ -205,6 +321,12 @@ function UnitList(props: {
                 {u.done} / {u.total} 완료
                 {u.open_issues > 0 && ` · 미해결 문제 ${u.open_issues}건`}
               </div>
+              {u.due_on && (
+                <div className="row muted">
+                  <span className="grow">마감 {u.due_on.slice(5).replace('-', '/')}</span>
+                  <Due unit={u} />
+                </div>
+              )}
             </Link>
             <button
               type="button"
@@ -215,7 +337,11 @@ function UnitList(props: {
                 ui.menu(
                   `${u.number}호기`,
                   [
-                    { text: '이 호기를 복제해 추가', run: () => setAdding({ type: 'unit', id: u.id }) },
+                    {
+                      text: '이 호기를 복제해 추가',
+                      run: () => setAdding({ type: 'unit', id: u.id }),
+                    },
+                    { text: u.due_on ? '마감일 변경' : '마감일 지정', run: () => setDue(u) },
                     { text: '호기 번호 변경', run: () => renumber(u) },
                     { text: '삭제', danger: true, run: () => remove(u) },
                   ],
@@ -228,6 +354,7 @@ function UnitList(props: {
           </li>
         ))}
       </ul>
+      {due && <DueForm unit={due} onClose={() => setDue(null)} />}
       {adding && (
         <AddUnits
           eq={eq}
@@ -245,6 +372,7 @@ function UnitList(props: {
 function AddUnits(props: { eq: Equipment; source: Owner; onClose: (addedId?: string) => void }) {
   const { eq } = props;
   const [numbers, setNumbers] = useState(String((eq.units.at(-1)?.number ?? 0) + 1));
+  const [due, setDue] = useState('');
   const [source, setSource] = useState(`${props.source.type}:${props.source.id}`);
   const add = useAction((body: unknown) =>
     api<{ ids: string[] }>('POST', `/equipments/${eq.id}/units`, body),
@@ -256,7 +384,7 @@ function AddUnits(props: { eq: Equipment; source: Owner; onClose: (addedId?: str
           e.preventDefault();
           const [type, id] = source.split(':');
           add.mutate(
-            { numbers, source: { type, id } },
+            { numbers, source: { type, id }, due_on: due || null },
             { onSuccess: ({ ids }) => props.onClose(ids.length === 1 ? ids[0] : undefined) },
           );
         }}
@@ -285,6 +413,10 @@ function AddUnits(props: { eq: Equipment; source: Owner; onClose: (addedId?: str
           </select>
         </label>
         <p className="muted">항목 구조만 복제하고 체크 상태는 비웁니다.</p>
+        <label>
+          마감일 (나중에 정해도 됩니다)
+          <input type="date" value={due} onChange={(e) => setDue(e.target.value)} />
+        </label>
         <p className="error" role="alert">
           {add.error?.message}
         </p>

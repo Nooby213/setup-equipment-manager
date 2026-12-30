@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, type Equipment, equipmentsQuery, templateQuery, useAction, useCanEdit } from './api';
 import { ItemTree } from './ItemTree';
-import { Modal, useUi } from './ui';
+import { Modal, PageHead, useUi } from './ui';
 import { lastEquipment } from './util';
 
 export function TemplatePage() {
@@ -15,7 +15,9 @@ export function TemplatePage() {
   );
   const list = equipments.data;
   if (!list)
-    return <p className="empty">{equipments.error ? equipments.error.message : '불러오는 중...'}</p>;
+    return (
+      <p className="empty">{equipments.error ? equipments.error.message : '불러오는 중...'}</p>
+    );
   const eq = list.find((e) => e.id === picked) ?? list[0];
   const index = eq ? list.indexOf(eq) : -1;
   const pick = (id: string) => {
@@ -70,37 +72,38 @@ export function TemplatePage() {
 
   return (
     <main className="page">
-      <h1>설비와 템플릿</h1>
-      <div className="row">
-        {eq && (
-          <>
-            <select
-              className="grow"
-              aria-label="설비 선택"
-              value={eq.id}
-              onChange={(e) => pick(e.target.value)}
-            >
-              {list.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.name}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="btn"
-              hidden={!canEdit}
-              aria-label="설비 메뉴"
-              onClick={(e) => menu(eq, e.currentTarget.getBoundingClientRect())}
-            >
-              ⋯
-            </button>
-          </>
-        )}
-        <button type="button" className="btn primary" hidden={!canEdit} onClick={add}>
-          + 설비 추가
-        </button>
-      </div>
+      <PageHead title="설비와 템플릿" sub="템플릿을 고쳐도 기존 호기는 자동으로 바뀌지 않습니다.">
+        <div className="row head-actions">
+          {eq && (
+            <>
+              <select
+                className="grow"
+                aria-label="설비 선택"
+                value={eq.id}
+                onChange={(e) => pick(e.target.value)}
+              >
+                {list.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn"
+                hidden={!canEdit}
+                aria-label="설비 메뉴"
+                onClick={(e) => menu(eq, e.currentTarget.getBoundingClientRect())}
+              >
+                ⋯
+              </button>
+            </>
+          )}
+          <button type="button" className="btn primary" hidden={!canEdit} onClick={add}>
+            + 설비 추가
+          </button>
+        </div>
+      </PageHead>
       {eq ? (
         <TemplateEditor key={eq.id} eq={eq} list={list} />
       ) : (
@@ -114,7 +117,9 @@ function TemplateEditor({ eq, list }: { eq: Equipment; list: Equipment[] }) {
   const ui = useUi();
   const template = useQuery(templateQuery(eq.id));
   const [importing, setImporting] = useState(false);
-  const apply = useAction(() => api<{ added: number }>('POST', `/equipments/${eq.id}/template/apply`));
+  const apply = useAction(() =>
+    api<{ added: number }>('POST', `/equipments/${eq.id}/template/apply`),
+  );
   const t = template.data;
   if (!t) return <p className="empty">{template.error?.message ?? '불러오는 중...'}</p>;
 
@@ -131,16 +136,16 @@ function TemplateEditor({ eq, list }: { eq: Equipment; list: Equipment[] }) {
 
   return (
     <>
-      <p className="muted">템플릿을 고쳐도 기존 호기는 자동으로 바뀌지 않습니다.</p>
       <ItemTree
+        title={`${eq.name} 템플릿`}
         owner={{ type: 'template', id: eq.id }}
         items={t.items}
         actions={
           <>
-            <button type="button" className="btn" onClick={() => setImporting(true)}>
+            <button type="button" className="btn small" onClick={() => setImporting(true)}>
               가져오기
             </button>
-            <button type="button" className="btn" disabled={!t.missing} onClick={onApply}>
+            <button type="button" className="btn small" disabled={!t.missing} onClick={onApply}>
               호기에 반영{t.missing > 0 && ` (${t.missing})`}
             </button>
           </>
@@ -166,7 +171,9 @@ function ImportTemplate(props: {
 }) {
   const { eq, list } = props;
   const sources = [eq, ...list.filter((e) => e !== eq)].flatMap((e) => [
-    ...(e !== eq && e.has_template ? [{ value: `template:${e.id}`, label: `${e.name} 템플릿` }] : []),
+    ...(e !== eq && e.has_template
+      ? [{ value: `template:${e.id}`, label: `${e.name} 템플릿` }]
+      : []),
     ...e.units.map((u) => ({ value: `unit:${u.id}`, label: `${e.name} ${u.number}호기` })),
   ]);
   const [source, setSource] = useState(sources[0]?.value ?? '');

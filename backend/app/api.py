@@ -61,6 +61,7 @@ def unit_summary(unit: Unit) -> dict:
     return {
         "id": unit.id,
         "number": unit.number,
+        "due_on": unit.due_on,
         "status": tree.ISSUE if open_issues else tree.combined_state(leaves),
         "done": sum(x.state == tree.DONE for x in leaves),
         "total": len(leaves),
@@ -253,6 +254,7 @@ def apply_template(eq_id: str, db: Db, now: Now):
 class UnitsBody(BaseModel):
     numbers: str
     source: SourceRef
+    due_on: date | None = None
 
 
 @router.post("/equipments/{eq_id}/units", status_code=201)
@@ -265,7 +267,9 @@ def add_units(eq_id: str, body: UnitsBody, db: Db, now: Now):
     if used & set(numbers):
         raise HTTPException(409, f"{format_numbers(used & set(numbers))}호기는 이미 있습니다.")
     source = source_nodes(db, body.source)
-    units = [Unit(equipment_id=eq_id, number=n, updated_at=now) for n in numbers]
+    units = [
+        Unit(equipment_id=eq_id, number=n, due_on=body.due_on, updated_at=now) for n in numbers
+    ]
     db.add_all(units)
     db.flush()
     for unit in units:
@@ -291,17 +295,23 @@ def get_unit(unit_id: str, db: Db):
 
 
 class UnitPatch(BaseModel):
-    number: int
+    """보낸 값만 바꾼다. due_on에 null을 보내면 마감일을 지운다."""
+
+    number: int | None = None
+    due_on: date | None = None
 
 
 @router.patch("/units/{unit_id}", status_code=204)
-def renumber_unit(unit_id: str, body: UnitPatch, db: Db, now: Now):
+def patch_unit(unit_id: str, body: UnitPatch, db: Db, now: Now):
     unit = find(db, Unit, unit_id)
-    if not 1 <= body.number <= 9999:
-        raise HTTPException(400, "1 이상의 숫자를 입력하세요.")
-    if any(u.number == body.number and u is not unit for u in unit.equipment.units):
-        raise HTTPException(409, f"{body.number}호기는 이미 있습니다.")
-    unit.number = body.number
+    if body.number is not None:
+        if not 1 <= body.number <= 9999:
+            raise HTTPException(400, "1 이상의 숫자를 입력하세요.")
+        if any(u.number == body.number and u is not unit for u in unit.equipment.units):
+            raise HTTPException(409, f"{body.number}호기는 이미 있습니다.")
+        unit.number = body.number
+    if "due_on" in body.model_fields_set:
+        unit.due_on = body.due_on
     touch(unit, now)
     db.commit()
 

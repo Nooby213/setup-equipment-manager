@@ -18,6 +18,8 @@ export interface ItemNode {
 export interface UnitSummary {
   id: string;
   number: number;
+  /** 마감일. 정하지 않았으면 null */
+  due_on: string | null;
   status: Status;
   done: number;
   total: number;

@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, useState } from 'react';
 import { api, fileForm, membersQuery, meQuery, useAction, type User } from './api';
-import { useUi } from './ui';
+import { Icon } from './icons';
+import { PageHead, Panel, useUi } from './ui';
 import { shrinkPhoto } from './util';
 
 interface ImportResult {
@@ -26,7 +27,8 @@ export function LogoutButton() {
     }
   };
   return (
-    <button type="button" className="btn small" onClick={logout}>
+    <button type="button" className="btn small logout" onClick={logout}>
+      <Icon name="logout" />
       로그아웃
     </button>
   );
@@ -36,12 +38,18 @@ export function SettingsPage() {
   const me = useQuery(meQuery).data;
   if (!me) return null;
   return (
-    <main className="page narrow">
-      <h1>설정</h1>
-      <Members me={me} />
-      <Profile me={me} />
-      <Password />
-      {me.role !== 'viewer' && <ImportData />}
+    <main className="page">
+      <PageHead title="설정" sub="함께 보는 사람과 내 계정을 관리합니다." />
+      <div className="cols">
+        <div className="stack">
+          <Members me={me} />
+          <Profile me={me} />
+        </div>
+        <div className="stack">
+          <Password />
+          {me.role !== 'viewer' && <ImportData />}
+        </div>
+      </div>
     </main>
   );
 }
@@ -61,11 +69,13 @@ function Members({ me }: { me: User }) {
   const remove = useAction((id: string) => api('DELETE', `/members/${id}`));
 
   return (
-    <section>
-      <h2>함께 보는 사람</h2>
-      <ul className="cards">
+    <Panel icon="users" title="함께 보는 사람">
+      <ul className="lines">
         {members.data?.map((m) => (
-          <li key={m.id} className="card row">
+          <li key={m.id} className="row">
+            <span className="avatar" aria-hidden="true">
+              {m.nickname.slice(0, 1)}
+            </span>
             <div className="grow">
               <b>{m.nickname}</b> <span className="muted">{m.username}</span>
             </div>
@@ -87,7 +97,9 @@ function Members({ me }: { me: User }) {
                   className="btn small"
                   onClick={async () => {
                     const message = `${m.nickname}님이 더는 볼 수 없게 할까요? 이 사람이 남긴 기록은 그대로 있습니다.`;
-                    if (await ui.confirm({ title: '내보내기', message, ok: '내보내기', danger: true }))
+                    if (
+                      await ui.confirm({ title: '내보내기', message, ok: '내보내기', danger: true })
+                    )
                       remove.mutate(m.id, { onError: ui.fail });
                   }}
                 >
@@ -141,7 +153,7 @@ function Members({ me }: { me: User }) {
           </div>
         </form>
       )}
-    </section>
+    </Panel>
   );
 }
 
@@ -153,8 +165,7 @@ function Profile({ me }: { me: User }) {
     if (name && name !== me.nickname) change.mutate(name, { onError: ui.fail });
   };
   return (
-    <section>
-      <h2>내 계정</h2>
+    <Panel icon="user" title="내 계정">
       <div className="row">
         <div className="grow">
           <b>{me.nickname}</b> <span className="muted">{me.username}</span>
@@ -163,7 +174,7 @@ function Profile({ me }: { me: User }) {
           이름 변경
         </button>
       </div>
-    </section>
+    </Panel>
   );
 }
 
@@ -185,21 +196,26 @@ function ImportData() {
       setProgress(`사진 올리는 중 ${i + 1} / ${targets.length}`);
       try {
         const query = new URLSearchParams({ name: file.name });
-        await api('POST', `/import/photos?${query}`, fileForm(await shrinkPhoto(file), 'photo.jpg'));
+        await api(
+          'POST',
+          `/import/photos?${query}`,
+          fileForm(await shrinkPhoto(file), 'photo.jpg'),
+        );
       } catch {
         failed += 1;
       }
     }
-    setProgress(`사진 ${targets.length - failed}장을 올렸습니다.${failed ? ` 실패 ${failed}장` : ''}`);
+    setProgress(
+      `사진 ${targets.length - failed}장을 올렸습니다.${failed ? ` 실패 ${failed}장` : ''}`,
+    );
   });
   const r = data.data;
   const left = missing.data?.length ?? 0;
   return (
-    <section>
-      <h2>기존 CheckBoard 데이터 가져오기</h2>
+    <Panel icon="upload" title="기존 CheckBoard 데이터 가져오기">
       <p className="muted">
-        회사 PC의 %LocalAppData%\CheckBoard 폴더에 있는 data.json을 선택하세요. 이미 있는 호기는 건너뛰므로
-        여러 번 실행해도 됩니다.
+        회사 PC의 %LocalAppData%\CheckBoard 폴더에 있는 data.json을 선택하세요. 이미 있는 호기는
+        건너뛰므로 여러 번 실행해도 됩니다.
       </p>
       <label>
         1. data.json
@@ -221,8 +237,8 @@ function ImportData() {
       )}
       {r && (
         <p className="notice" role="status">
-          설비 {r.equipments}개, 호기 {r.units}대, 문제 기록 {r.issues}건, 추가 작업 {r.logs}건, 날짜별 기록{' '}
-          {r.days}일을 가져왔습니다.
+          설비 {r.equipments}개, 호기 {r.units}대, 문제 기록 {r.issues}건, 추가 작업 {r.logs}건,
+          날짜별 기록 {r.days}일을 가져왔습니다.
           {r.skipped_units > 0 && ` 이미 있는 호기 ${r.skipped_units}대는 건너뛰었습니다.`}
         </p>
       )}
@@ -242,7 +258,7 @@ function ImportData() {
         </label>
       )}
       {progress && <p role="status">{progress}</p>}
-    </section>
+    </Panel>
   );
 }
 
@@ -264,24 +280,25 @@ function Password() {
     }
   };
   return (
-    <form onSubmit={submit}>
-      <h2>비밀번호 변경</h2>
-      <label>
-        현재 비밀번호
-        <input name="current" type="password" autoComplete="current-password" required />
-      </label>
-      <label>
-        새 비밀번호 (10자 이상)
-        <input name="new" type="password" autoComplete="new-password" minLength={10} required />
-      </label>
-      <label>
-        새 비밀번호 확인
-        <input name="again" type="password" autoComplete="new-password" required />
-      </label>
-      <p className="error" role="alert">
-        {error}
-      </p>
-      <button className="btn">변경</button>
-    </form>
+    <Panel icon="lock" title="비밀번호 변경">
+      <form onSubmit={submit}>
+        <label>
+          현재 비밀번호
+          <input name="current" type="password" autoComplete="current-password" required />
+        </label>
+        <label>
+          새 비밀번호 (10자 이상)
+          <input name="new" type="password" autoComplete="new-password" minLength={10} required />
+        </label>
+        <label>
+          새 비밀번호 확인
+          <input name="again" type="password" autoComplete="new-password" required />
+        </label>
+        <p className="error" role="alert">
+          {error}
+        </p>
+        <button className="btn primary">변경</button>
+      </form>
+    </Panel>
   );
 }

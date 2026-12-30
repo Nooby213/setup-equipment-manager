@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react';
 import type { Status } from './api';
+import { Icon, type IconName } from './icons';
 import { percent, STATUS_TEXT } from './util';
 
 export const Badge = ({ status }: { status: Status }) => (
@@ -19,6 +20,35 @@ export const Bar = ({ x }: { x: { done: number; total: number; status: Status } 
   <div className={`bar s-${x.status}`}>
     <i style={{ width: `${percent(x)}%` }} />
   </div>
+);
+
+/** 아이콘과 제목이 있는 카드 */
+export const Panel = (props: {
+  icon: IconName;
+  title: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) => (
+  <section className="card panel">
+    <header className="panel-head">
+      <span className="tile">
+        <Icon name={props.icon} />
+      </span>
+      <h2 className="grow">{props.title}</h2>
+      {props.action}
+    </header>
+    {props.children}
+  </section>
+);
+
+export const PageHead = (props: { title: string; sub: string; children?: ReactNode }) => (
+  <header className="page-head">
+    <div className="grow">
+      <h1>{props.title}</h1>
+      <p className="muted">{props.sub}</p>
+    </div>
+    {props.children}
+  </header>
 );
 
 export function Modal(props: {
@@ -129,7 +159,12 @@ export function UiProvider({ children }: { children: ReactNode }) {
         </Modal>
       )}
       {open?.kind === 'menu' && (
-        <Modal className="menu" anchor={open.anchor} onClose={() => setOpen(null)} label={open.title}>
+        <Modal
+          className="menu"
+          anchor={open.anchor}
+          onClose={() => setOpen(null)}
+          label={open.title}
+        >
           <b>{open.title}</b>
           {open.items.map((item) => (
             <button

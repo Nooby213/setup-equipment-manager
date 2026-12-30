@@ -22,6 +22,10 @@ export function addDays(date: string, days: number): string {
   return toDateText(d);
 }
 
+/** 마감일까지 남은 날. 지났으면 음수 */
+export const daysLeft = (date: string) =>
+  Math.round((Date.parse(date) - Date.parse(today())) / 86_400_000);
+
 /** "프린터 > 얼라인"처럼 상위 항목을 포함한 이름 목록 */
 export function flatten(nodes: ItemNode[], prefix = ''): { id: string; path: string }[] {
   return nodes.flatMap((n) => [
