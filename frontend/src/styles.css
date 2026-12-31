@@ -294,7 +294,8 @@ dialog::backdrop { background: #000a; }
   .content { display: flex; flex-direction: column; min-width: 0; }
   /* 스크롤바가 항상 창의 오른쪽 끝에 오도록 폭은 여백으로 제한한다 */
   .content > main { flex: 1; min-height: 0; overflow: auto; align-content: start; }
-  .page { gap: 20px; padding: 24px max(24px, calc((100% - 1360px) / 2)); }
+  .page { gap: 20px; padding: 24px max(24px, calc((100% - var(--page, 1360px)) / 2)); }
+  .page.narrow { --page: 720px; }
   .page-head { display: flex; align-items: center; gap: 20px; }
   .head-actions { flex: none; }
   .head-actions select { width: 220px; }
