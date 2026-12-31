@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, useState } from 'react';
 import { Link } from 'react-router';
-import { api, fileForm, membersQuery, meQuery, useAction, type User } from './api';
+import { api, fileForm, meQuery, useAction, type User } from './api';
 import { Icon } from './icons';
 import { Modal, PageHead, Panel, useUi } from './ui';
 import { shrinkPhoto } from './util';
@@ -33,9 +33,9 @@ export function LogoutButton() {
     }
   };
   return (
-    <button type="button" className="btn small logout" onClick={logout}>
+    <button type="button" className="btn small logout" aria-label="로그아웃" onClick={logout}>
       <Icon name="logout" />
-      로그아웃
+      <span>로그아웃</span>
     </button>
   );
 }
@@ -45,121 +45,17 @@ export function SettingsPage() {
   if (!me) return null;
   return (
     <main className="page">
-      <PageHead title="설정" sub="함께 보는 사람과 내 계정을 관리합니다." />
+      <PageHead title="설정" sub="내 계정을 관리합니다. 함께 볼 사람은 설비 셋업 화면에서 초대합니다." />
       <div className="cols">
         <div className="stack">
-          <Members me={me} />
           <Profile me={me} />
         </div>
         <div className="stack">
           <Password />
-          {me.role !== 'viewer' && <ImportData />}
+          {me.role === 'owner' && <ImportData />}
         </div>
       </div>
     </main>
-  );
-}
-
-const ROLE_TEXT = { owner: '관리자', editor: '보기와 수정', viewer: '보기만' };
-
-function Members({ me }: { me: User }) {
-  const ui = useUi();
-  const members = useQuery(membersQuery);
-  const [name, setName] = useState('');
-  const [role, setRole] = useState<'editor' | 'viewer'>('editor');
-  const isOwner = me.role === 'owner';
-  const invite = useAction(() => api<User>('POST', '/members', { name, role }));
-  const change = useAction((v: { id: string; role: string }) =>
-    api('PATCH', `/members/${v.id}`, { role: v.role }),
-  );
-  const remove = useAction((id: string) => api('DELETE', `/members/${id}`));
-
-  return (
-    <Panel icon="users" title="함께 보는 사람">
-      <ul className="lines">
-        {members.data?.map((m) => (
-          <li key={m.id} className="row">
-            <span className="avatar" aria-hidden="true">
-              {m.nickname.slice(0, 1)}
-            </span>
-            <div className="grow">
-              <b>{m.nickname}</b> <span className="muted">{m.username}</span>
-            </div>
-            {isOwner && m.role !== 'owner' ? (
-              <>
-                <select
-                  className="auto"
-                  aria-label={`${m.nickname} 권한`}
-                  value={m.role ?? ''}
-                  onChange={(e) =>
-                    change.mutate({ id: m.id, role: e.target.value }, { onError: ui.fail })
-                  }
-                >
-                  <option value="editor">{ROLE_TEXT.editor}</option>
-                  <option value="viewer">{ROLE_TEXT.viewer}</option>
-                </select>
-                <button
-                  type="button"
-                  className="btn small"
-                  onClick={async () => {
-                    const message = `${m.nickname}님이 더는 볼 수 없게 할까요? 이 사람이 남긴 기록은 그대로 있습니다.`;
-                    if (
-                      await ui.confirm({ title: '내보내기', message, ok: '내보내기', danger: true })
-                    )
-                      remove.mutate(m.id, { onError: ui.fail });
-                  }}
-                >
-                  내보내기
-                </button>
-              </>
-            ) : (
-              <span className="muted">{m.role && ROLE_TEXT[m.role]}</span>
-            )}
-          </li>
-        ))}
-      </ul>
-      {isOwner && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            invite.mutate(undefined, {
-              onSuccess: (user) => {
-                setName('');
-                ui.toast(`${user.nickname}님을 초대했습니다.`);
-              },
-            });
-          }}
-        >
-          <label>
-            초대할 사람의 아이디나 이름(닉네임)
-            <input
-              required
-              autoCapitalize="none"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
-          <p className="muted">상대방이 먼저 이 사이트에서 가입해야 초대할 수 있습니다.</p>
-          <p className="error" role="alert">
-            {invite.error?.message}
-          </p>
-          <div className="row">
-            <select
-              className="grow"
-              aria-label="초대할 권한"
-              value={role}
-              onChange={(e) => setRole(e.target.value as typeof role)}
-            >
-              <option value="editor">{ROLE_TEXT.editor}</option>
-              <option value="viewer">{ROLE_TEXT.viewer}</option>
-            </select>
-            <button className="btn primary" disabled={invite.isPending}>
-              초대
-            </button>
-          </div>
-        </form>
-      )}
-    </Panel>
   );
 }
 

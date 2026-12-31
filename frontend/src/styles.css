@@ -152,6 +152,19 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: none; accen
 .brand img { border-radius: 7px; }
 .who { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 40vw; }
 .who-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bell { position: relative; flex: none; }
+.bell .count { position: absolute; top: -7px; right: -7px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 99px; background: #d63b40; color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; }
+.notices button { display: grid; gap: 4px; width: 100%; text-align: left; }
+.notices .new { font-weight: 600; }
+.notices .new .muted { font-weight: 400; }
+.member-bar { display: flex; align-items: center; gap: 10px; padding: 8px 14px; min-height: 58px; }
+.member-bar > .row { text-align: left; }
+.member-text { display: block; }
+.faces { display: flex; gap: 4px; }
+.avatar.face { display: grid; position: relative; }
+.face.online::after { content: ''; position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border-radius: 50%; background: var(--done); border: 2px solid var(--panel); }
+.online-text { color: var(--done); font-size: 14px; }
+.invite-row { margin-top: 14px; }
 .logout { gap: 6px; }
 .logout .icon { width: 17px; height: 17px; }
 .offline { background: #4a2a12; color: #ffd3a8; padding: 10px 16px; font-size: 14px; text-align: center; }
@@ -253,7 +266,7 @@ dialog::backdrop { background: #000a; }
 .login-art { display: none; }
 
 @media (max-width: 999.98px) {
-  .avatar { display: none; }
+  .avatar, .logout span { display: none; }
   .view-list > :not(.units),
   .view-check > :not(.checklist),
   .view-form > :not(.issues),
@@ -341,7 +354,7 @@ dialog::backdrop { background: #000a; }
   .workspace .toolbar > .desktop { display: none; }
 }
 
-.pane > * + * { margin-top: 0; }
+.pane > * + :not(dialog) { margin-top: 0; }
 select.auto { width: auto; }
 .panel > .panel-head + * { margin-top: 14px; }
 button.tap:disabled, input[type='checkbox']:disabled { opacity: 1; }

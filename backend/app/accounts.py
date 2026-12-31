@@ -1,8 +1,8 @@
-"""로그인, 가입, 초대와 권한"""
+"""로그인, 가입과 내 계정"""
 
 import secrets
 from datetime import datetime, timedelta
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, StringConstraints
@@ -11,14 +11,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .auth import COOKIE, hash_token, set_password, verify_password
-from .deps import OWNER, CurrentUser, Db, Now, board_access, current_user, owner_only
+from .deps import CurrentUser, Db, Now, current_user
 from .models import LoginSession, User
 
 Username = Annotated[
     str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9_.\-]{3,30}$")
 ]
 Nickname = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)]
-Role = Literal["editor", "viewer"]
 
 public = APIRouter()
 account = APIRouter(dependencies=[Depends(current_user)])
@@ -93,7 +92,7 @@ class Signup(BaseModel):
 
 @public.post("/signup", status_code=201)
 def signup(body: Signup, request: Request, response: Response, db: Db, now: Now):
-    """가입만으로는 아무 데이터도 볼 수 없다. 관리자가 초대해야 권한이 생긴다."""
+    """가입만으로는 아무 데이터도 볼 수 없다. 관리자가 설비에 초대해야 그 설비가 보인다."""
     if not request.app.state.settings.allow_signup:
         raise HTTPException(403, "지금은 새로 가입할 수 없습니다. 관리자에게 문의하세요.")
     throttle = request.app.state.signup_throttle
@@ -131,6 +130,7 @@ def change_nickname(body: Profile, user: CurrentUser, db: Db):
 
 @account.post("/logout", status_code=204)
 def logout(request: Request, response: Response, db: Db):
+    request.app.state.presence.leave(hash_token(request.cookies[COOKIE]))
     db.execute(
         delete(LoginSession).where(LoginSession.token_hash == hash_token(request.cookies[COOKIE]))
     )
@@ -155,59 +155,4 @@ def change_password(body: PasswordChange, request: Request, user: CurrentUser, d
     token_hash = hash_token(request.cookies[COOKIE])
     db.expire_all()
     db.add(LoginSession(token_hash=token_hash, user_id=user.id, expires_at=now + life))
-    db.commit()
-
-
-# ───────── 초대 ─────────
-
-
-@account.get("/members", dependencies=[Depends(board_access)])
-def list_members(db: Db):
-    users = db.scalars(select(User).where(User.role.is_not(None)).order_by(User.nickname))
-    return [user_view(u) for u in sorted(users, key=lambda u: u.role != OWNER)]
-
-
-class Invite(BaseModel):
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
-    role: Role = "editor"
-
-
-@account.post("/members", status_code=201, dependencies=[Depends(owner_only)])
-def invite(body: Invite, db: Db):
-    """아이디나 닉네임이 정확히 같은 사람을 초대한다."""
-    name = body.name.lower()
-    user = by_username(db, name) or db.scalar(select(User).where(func.lower(User.nickname) == name))
-    if user is None:
-        raise HTTPException(404, "그 아이디나 이름으로 가입한 사람이 없습니다.")
-    if user.role is not None:
-        raise HTTPException(409, "이미 함께 보고 있는 사람입니다.")
-    user.role = body.role
-    db.commit()
-    return user_view(user)
-
-
-def find_member(db: Session, user_id: str) -> User:
-    user = db.get(User, user_id)
-    if user is None or user.role is None:
-        raise HTTPException(404, "함께 보는 사람이 아닙니다.")
-    if user.role == OWNER:
-        raise HTTPException(400, "관리자의 권한은 바꿀 수 없습니다.")
-    return user
-
-
-class RoleBody(BaseModel):
-    role: Role
-
-
-@account.patch("/members/{user_id}", dependencies=[Depends(owner_only)])
-def change_role(user_id: str, body: RoleBody, db: Db):
-    user = find_member(db, user_id)
-    user.role = body.role
-    db.commit()
-    return user_view(user)
-
-
-@account.delete("/members/{user_id}", status_code=204, dependencies=[Depends(owner_only)])
-def remove_member(user_id: str, db: Db):
-    find_member(db, user_id).role = None
     db.commit()

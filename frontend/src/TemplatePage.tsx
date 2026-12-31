@@ -9,6 +9,7 @@ import {
   type UnitChanges,
   useAction,
   useCanEdit,
+  useIsOwner,
 } from './api';
 import { ItemTree } from './ItemTree';
 import { Modal, PageHead, useUi } from './ui';
@@ -16,7 +17,7 @@ import { lastEquipment } from './util';
 
 export function TemplatePage() {
   const ui = useUi();
-  const canEdit = useCanEdit();
+  const isOwner = useIsOwner();
   const equipments = useQuery(equipmentsQuery);
   const [picked, setPicked] = useState(lastEquipment.get);
   const act = useAction((v: { method: string; path: string; body?: unknown }) =>
@@ -100,7 +101,7 @@ export function TemplatePage() {
               <button
                 type="button"
                 className="btn"
-                hidden={!canEdit}
+                hidden={!isOwner}
                 aria-label="설비 메뉴"
                 onClick={(e) => menu(eq, e.currentTarget.getBoundingClientRect())}
               >
@@ -108,7 +109,7 @@ export function TemplatePage() {
               </button>
             </>
           )}
-          <button type="button" className="btn primary" hidden={!canEdit} onClick={add}>
+          <button type="button" className="btn primary" hidden={!isOwner} onClick={add}>
             + 설비 추가
           </button>
         </div>
@@ -116,7 +117,7 @@ export function TemplatePage() {
       {eq ? (
         <TemplateEditor key={eq.id} eq={eq} list={list} />
       ) : (
-        <p className="empty">등록된 설비가 없습니다.</p>
+        <p className="empty">{isOwner ? '등록된 설비가 없습니다.' : '아직 초대받은 설비가 없습니다.'}</p>
       )}
     </main>
   );
@@ -124,6 +125,7 @@ export function TemplatePage() {
 
 function TemplateEditor({ eq, list }: { eq: Equipment; list: Equipment[] }) {
   const template = useQuery(templateQuery(eq.id));
+  const canEdit = useCanEdit(eq.id);
   const [importing, setImporting] = useState(false);
   const [applying, setApplying] = useState(false);
   const t = template.data;
@@ -135,6 +137,7 @@ function TemplateEditor({ eq, list }: { eq: Equipment; list: Equipment[] }) {
         title={`${eq.name} 템플릿`}
         owner={{ type: 'template', id: eq.id }}
         items={t.items}
+        canEdit={canEdit}
         actions={
           <>
             <button type="button" className="btn small" onClick={() => setImporting(true)}>

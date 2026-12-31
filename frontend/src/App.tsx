@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useState } from 'react';
 import { createBrowserRouter, Navigate, NavLink, Outlet, RouterProvider } from 'react-router';
 import { api, ApiError, connection, meQuery, type User } from './api';
 import { Icon } from './icons';
+import { NoticeBell } from './Members';
 import { ReportPage } from './ReportPage';
 import { LogoutButton, SettingsPage } from './SettingsPage';
 import { TemplatePage } from './TemplatePage';
@@ -23,24 +24,6 @@ const router = createBrowserRouter([
     ],
   },
 ]);
-
-/** 가입은 했지만 아직 초대받지 않은 사람에게 보여 준다. 초대되면 자동으로 넘어간다. */
-function Waiting({ me }: { me: User }) {
-  return (
-    <div className="login">
-      <h1>초대를 기다리고 있습니다</h1>
-      <p>
-        관리자에게 아이디나 이름을 알려 주세요.
-        <br />
-        초대되면 이 화면이 자동으로 바뀝니다.
-      </p>
-      <p>
-        아이디 <b>{me.username}</b> · 이름 <b>{me.nickname}</b>
-      </p>
-      <LogoutButton />
-    </div>
-  );
-}
 
 const Brand = () => (
   <span className="brand">
@@ -63,7 +46,6 @@ function Layout() {
     };
   }, []);
   if (!me) return <p className="empty">불러오는 중...</p>;
-  if (!me.role) return <Waiting me={me} />;
   return (
     <div className="app">
       <header className="top">
@@ -74,12 +56,13 @@ function Layout() {
           </span>
           <span className="who-name">{me.nickname}</span>
         </span>
+        <NoticeBell />
         <LogoutButton />
       </header>
       <nav className="nav" aria-label="메뉴">
         <NavLink to="/" className={() => (/^\/($|units)/.test(location.pathname) ? 'active' : '')}>
           <Icon name="board" />
-          호기
+          설비 셋업
         </NavLink>
         <NavLink to="/report">
           <Icon name="report" />
@@ -182,7 +165,7 @@ function Login({ onDone }: { onDone: (user: User) => void }) {
         <h1>{signup ? '회원가입' : '로그인'}</h1>
         <p className="muted">
           {signup
-            ? '가입한 뒤 관리자가 초대하면 볼 수 있습니다.'
+            ? '가입한 뒤 초대받은 설비를 볼 수 있습니다.'
             : '설비 셋업 현황을 확인하고 기록하세요.'}
         </p>
         <label>

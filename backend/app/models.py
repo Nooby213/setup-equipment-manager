@@ -22,7 +22,7 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(50), unique=True)
     nickname: Mapped[str] = mapped_column(String(50), unique=True)
     password_hash: Mapped[str] = mapped_column(String(200))
-    # owner(관리자) / editor(편집) / viewer(보기). 없으면 가입만 하고 아직 초대받지 않은 상태다.
+    # owner(관리자)는 모든 설비를 본다. 나머지는 비어 있고 EquipmentMember에 있는 설비만 본다.
     role: Mapped[str | None] = mapped_column(String(10))
 
 
@@ -42,6 +42,23 @@ class Equipment(Base):
         back_populates="equipment", order_by="Unit.number", passive_deletes=True
     )
     template: Mapped[list["Item"]] = relationship(order_by="Item.position", viewonly=True)
+
+
+class EquipmentMember(Base):
+    """설비에 초대된 사람. 관리자는 여기에 없어도 모든 설비를 본다."""
+
+    __tablename__ = "equipment_members"
+    equipment_id: Mapped[str] = mapped_column(
+        ForeignKey("equipments.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    role: Mapped[str] = mapped_column(String(10))  # editor(편집) / viewer(보기)
+    invited_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+    # 초대받은 사람이 알림을 확인했는지
+    seen: Mapped[bool] = mapped_column(default=False)
 
 
 class Unit(Base):
@@ -134,7 +151,12 @@ class WorkLog(Base):
 
 
 class DayInfo(Base):
+    """보고서의 근무 시간과 직접 수정본. 사람마다 보이는 설비가 달라서 따로 저장한다."""
+
     __tablename__ = "day_infos"
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
     date: Mapped[date] = mapped_column(Date, primary_key=True)
     start: Mapped[str] = mapped_column(String(5), default="08:00")
     end: Mapped[str] = mapped_column(String(5), default="18:00")

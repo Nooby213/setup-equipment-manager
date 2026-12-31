@@ -11,11 +11,14 @@ import {
   type UnitSummary,
   unitQuery,
   useAction,
+  meQuery,
   useCanEdit,
+  useIsOwner,
 } from './api';
 import { IssueForm, IssueList } from './Issues';
 import { Icon } from './icons';
 import { ItemTree } from './ItemTree';
+import { MemberBar } from './Members';
 import { Badge, Bar, Modal, useUi } from './ui';
 import { daysLeft, lastEquipment, percent, STATUS_TEXT, useWide } from './util';
 
@@ -26,7 +29,6 @@ export function Workspace() {
   const [search] = useSearchParams();
   const navigate = useNavigate();
   const wide = useWide();
-  const canEdit = useCanEdit();
   const [dueOpen, setDueOpen] = useState(false);
   const equipments = useQuery(equipmentsQuery);
   const unit = useQuery({ ...unitQuery(unitId ?? ''), enabled: !!unitId });
@@ -34,6 +36,7 @@ export function Workspace() {
   const list = equipments.data;
   const eqId = unit.data?.equipment_id ?? lastEquipment.get();
   const eq = list?.find((e) => e.id === eqId) ?? list?.[0];
+  const canEdit = useCanEdit(eqId ?? undefined);
   const shownEquipment = unit.data?.equipment_id;
   useEffect(() => {
     if (shownEquipment) lastEquipment.set(shownEquipment);
@@ -54,12 +57,13 @@ export function Workspace() {
       : pathname.endsWith('/issues')
         ? 'issues'
         : 'check';
+  const shownEq = list.find((e) => e.id === shownEquipment);
   const base = `/units/${unitId}`;
   const u = unit.data;
 
   return (
     <main className={`workspace view-${view}`}>
-      <section className="pane units" aria-label="호기 목록">
+      <section className="pane units" aria-label="설비 셋업 목록">
         <UnitList
           list={list}
           eq={eq}
@@ -74,12 +78,12 @@ export function Workspace() {
 
       <section className="pane checklist" aria-label="체크리스트">
         {dueOpen && u && <DueForm units={[u]} onClose={() => setDueOpen(false)} />}
-        {!unitId && <p className="empty">아직 호기가 없습니다.</p>}
+        {!unitId && eq && <p className="empty">아직 호기가 없습니다.</p>}
         {unitId && !u && <p className="empty">{unit.error?.message ?? '불러오는 중...'}</p>}
         {u && (
           <>
             <header className="unit-head">
-              <Link className="back" to="/" aria-label="호기 목록으로">
+              <Link className="back" to="/" aria-label="설비 셋업 목록으로">
                 ‹
               </Link>
               <div className="grow">
@@ -95,6 +99,7 @@ export function Workspace() {
               <b className="percent">{percent(u)}%</b>
             </header>
             <Bar x={u} />
+            {shownEq && <MemberBar key={shownEq.id} eq={shownEq} unitId={u.id} />}
             {(canEdit || u.due_on) && (
               <button
                 type="button"
@@ -115,6 +120,7 @@ export function Workspace() {
                 key={u.id}
                 owner={{ type: 'unit', id: u.id }}
                 items={u.items}
+                canEdit={canEdit}
                 title="체크리스트"
                 onIssue={(id) => navigate(`${base}/issues/new?item=${id}`)}
               />
@@ -251,7 +257,9 @@ function UnitList(props: {
 }) {
   const { list, eq, current } = props;
   const ui = useUi();
-  const canEdit = useCanEdit();
+  const canEdit = useCanEdit(eq?.id);
+  const isOwner = useIsOwner();
+  const me = useQuery(meQuery).data;
   const navigate = useNavigate();
   const [adding, setAdding] = useState<Owner | null>(null);
   const [due, setDue] = useState<UnitSummary[] | null>(null);
@@ -263,6 +271,18 @@ function UnitList(props: {
   );
   const del = useAction((ids: string[]) => api('POST', '/units/delete', { ids }));
 
+  if (!eq && !isOwner)
+    return (
+      <p className="empty">
+        아직 초대받은 설비가 없습니다.
+        <br />
+        관리자에게 아이디나 이름을 알려 주세요.
+        <br />
+        아이디 <b>{me?.username}</b> · 이름 <b>{me?.nickname}</b>
+        <br />
+        초대되면 위쪽 종 모양에 알림이 옵니다.
+      </p>
+    );
   if (!eq)
     return (
       <p className="empty">
@@ -388,7 +408,12 @@ function UnitList(props: {
           </div>
         </div>
       )}
-      {eq.units.length === 0 && <p className="empty">아직 호기가 없습니다.</p>}
+      {eq.units.length === 0 && (
+        <>
+          <MemberBar key={eq.id} eq={eq} unitId="" />
+          <p className="empty">아직 호기가 없습니다.</p>
+        </>
+      )}
       <ul className="cards">
         {eq.units.map((u) =>
           picked ? (

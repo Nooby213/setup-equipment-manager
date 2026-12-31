@@ -7,7 +7,7 @@ import { flatten, newId, shrinkPhoto, today } from './util';
 
 export function IssueList({ unit }: { unit: Unit }) {
   const base = `/units/${unit.id}/issues`;
-  const canEdit = useCanEdit();
+  const canEdit = useCanEdit(unit.equipment_id);
   return (
     <>
       <div className="row pane-head">
@@ -79,7 +79,7 @@ export function IssueForm(props: { unit: Unit; issueId: string; itemId: string |
   // 내가 알고 있는 마지막 저장본의 버전. 서버의 버전과 다르면 다른 사람이 먼저 고친 것이다.
   const baseVersion = useRef(isNew ? null : (issue?.version ?? null));
   const [removed, setRemoved] = useState<string[]>([]);
-  const canEdit = useCanEdit();
+  const canEdit = useCanEdit(unit.equipment_id);
   const [added, setAdded] = useState<NewPhoto[]>([]);
   const [reading, setReading] = useState(0);
   const [saving, setSaving] = useState(false);

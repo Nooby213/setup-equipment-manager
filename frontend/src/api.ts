@@ -30,6 +30,8 @@ export interface UnitSummary {
 export interface Equipment {
   id: string;
   name: string;
+  /** 이 설비에서 내 권한 */
+  role: Role;
   has_template: boolean;
   units: UnitSummary[];
 }
@@ -100,8 +102,26 @@ export interface User {
   id: string;
   username: string;
   nickname: string;
-  /** null이면 아직 초대받지 않은 상태 */
-  role: Role | null;
+  /** 관리자면 모든 설비를 본다. null이면 초대받은 설비만 본다. */
+  role: 'owner' | null;
+}
+
+export interface Member extends Omit<User, 'role'> {
+  role: Role;
+  /** 지금 이 설비 화면을 보고 있는지 */
+  online: boolean;
+  /** 보고 있는 호기 */
+  unit_ids: string[];
+}
+
+/** 설비에 초대받았다는 알림 */
+export interface Notice {
+  equipment_id: string;
+  equipment_name: string;
+  invited_by: string | null;
+  role: Role;
+  created_at: string;
+  seen: boolean;
 }
 
 export interface Owner {
@@ -167,18 +187,32 @@ export const meQuery = queryOptions({
   queryFn: () => api<User>('GET', '/me'),
   ...LIVE,
 });
-export const membersQuery = queryOptions({
-  queryKey: ['members'],
-  queryFn: () => api<User[]>('GET', '/members'),
+export const useIsOwner = () => useQuery(meQuery).data?.role === 'owner';
+export const noticesQuery = queryOptions({
+  queryKey: ['notices'],
+  queryFn: () => api<Notice[]>('GET', '/notifications'),
+  refetchInterval: 15_000,
 });
-/** 보기 권한만 있으면 false. 서버도 같은 기준으로 막는다. */
-export const useCanEdit = () => useQuery(meQuery).data?.role !== 'viewer';
+/** 이 설비를 보고 있다고 서버에 알리면서 함께 보는 사람을 받는다. 화면을 닫으면 15초 안에 빠진다. */
+export const presenceQuery = (equipmentId: string, unitId: string) =>
+  queryOptions({
+    queryKey: ['presence', equipmentId, unitId],
+    queryFn: () =>
+      api<Member[]>('POST', `/equipments/${equipmentId}/presence`, { unit_id: unitId }),
+    refetchInterval: 5_000,
+    staleTime: 0,
+  });
 
 export const equipmentsQuery = queryOptions({
   queryKey: ['equipments'],
   queryFn: () => api<Equipment[]>('GET', '/equipments'),
   ...LIVE,
 });
+/** 이 설비를 바꿀 수 있는지. 서버도 같은 기준으로 막는다. */
+export function useCanEdit(equipmentId: string | undefined): boolean {
+  const role = useQuery(equipmentsQuery).data?.find((e) => e.id === equipmentId)?.role;
+  return role === 'owner' || role === 'editor';
+}
 export const unitQuery = (id: string) =>
   queryOptions({
     queryKey: ['unit', id],
