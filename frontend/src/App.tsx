@@ -165,7 +165,7 @@ function Login({ onDone }: { onDone: (user: User) => void }) {
         <h1>{signup ? '회원가입' : '로그인'}</h1>
         <p className="muted">
           {signup
-            ? '가입한 뒤 초대받은 설비를 볼 수 있습니다.'
+            ? '가입하면 내 설비를 만들고, 초대받은 설비도 볼 수 있습니다.'
             : '설비 셋업 현황을 확인하고 기록하세요.'}
         </p>
         <label>

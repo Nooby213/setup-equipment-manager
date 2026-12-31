@@ -3,13 +3,13 @@ import { useState } from 'react';
 import {
   api,
   type Equipment,
+  equipmentLabel,
   equipmentsQuery,
   fileForm,
   templateQuery,
   type UnitChanges,
   useAction,
   useCanEdit,
-  useIsOwner,
 } from './api';
 import { ItemTree } from './ItemTree';
 import { Modal, PageHead, useUi } from './ui';
@@ -17,7 +17,6 @@ import { lastEquipment } from './util';
 
 export function TemplatePage() {
   const ui = useUi();
-  const isOwner = useIsOwner();
   const equipments = useQuery(equipmentsQuery);
   const [picked, setPicked] = useState(lastEquipment.get);
   const act = useAction((v: { method: string; path: string; body?: unknown }) =>
@@ -63,7 +62,7 @@ export function TemplatePage() {
           text: '위로 이동',
           run: () => run('POST', `/${e.id}/move`, { direction: -1 }),
         },
-        index < list.length - 1 && {
+        list[index + 1]?.role === 'owner' && {
           text: '아래로 이동',
           run: () => run('POST', `/${e.id}/move`, { direction: 1 }),
         },
@@ -94,14 +93,14 @@ export function TemplatePage() {
               >
                 {list.map((e) => (
                   <option key={e.id} value={e.id}>
-                    {e.name}
+                    {equipmentLabel(e)}
                   </option>
                 ))}
               </select>
               <button
                 type="button"
                 className="btn"
-                hidden={!isOwner}
+                hidden={eq.role !== 'owner'}
                 aria-label="설비 메뉴"
                 onClick={(e) => menu(eq, e.currentTarget.getBoundingClientRect())}
               >
@@ -109,7 +108,7 @@ export function TemplatePage() {
               </button>
             </>
           )}
-          <button type="button" className="btn primary" hidden={!isOwner} onClick={add}>
+          <button type="button" className="btn primary" onClick={add}>
             + 설비 추가
           </button>
         </div>
@@ -117,7 +116,7 @@ export function TemplatePage() {
       {eq ? (
         <TemplateEditor key={eq.id} eq={eq} list={list} />
       ) : (
-        <p className="empty">{isOwner ? '등록된 설비가 없습니다.' : '아직 초대받은 설비가 없습니다.'}</p>
+        <p className="empty">아직 설비가 없습니다. 설비 추가를 눌러 내 설비를 만드세요.</p>
       )}
     </main>
   );
@@ -295,9 +294,9 @@ function ImportTemplate(props: {
   const { eq, list } = props;
   const sources = [eq, ...list.filter((e) => e !== eq)].flatMap((e) => [
     ...(e !== eq && e.has_template
-      ? [{ value: `template:${e.id}`, label: `${e.name} 템플릿` }]
+      ? [{ value: `template:${e.id}`, label: `${equipmentLabel(e)} 템플릿` }]
       : []),
-    ...e.units.map((u) => ({ value: `unit:${u.id}`, label: `${e.name} ${u.number}호기` })),
+    ...e.units.map((u) => ({ value: `unit:${u.id}`, label: `${equipmentLabel(e)} ${u.number}호기` })),
   ]);
   const ui = useUi();
   const [source, setSource] = useState(FILE);

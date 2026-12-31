@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, aliased
 
 from .accounts import by_username
 from .auth import COOKIE, hash_token
-from .deps import OWNER, Allowed, CurrentUser, Db, Now, current_user, owner_only
+from .deps import OWNER, Allowed, CurrentUser, Db, Now, current_user
 from .models import Equipment, EquipmentMember, User
 
 Role = Literal["editor", "viewer"]
@@ -49,16 +49,14 @@ class Presence:
         return result
 
 
-def member_list(db: Session, eq_id: str, viewing: dict[str, list[str]]) -> list[dict]:
-    owners = [(u, OWNER) for u in db.scalars(select(User).where(User.role == OWNER))]
+def member_list(db: Session, eq: Equipment, viewing: dict[str, list[str]]) -> list[dict]:
     invited = db.execute(
         select(User, EquipmentMember.role)
         .join(EquipmentMember, EquipmentMember.user_id == User.id)
-        .where(EquipmentMember.equipment_id == eq_id, User.role.is_distinct_from(OWNER))
+        .where(EquipmentMember.equipment_id == eq.id)
+        .order_by(User.nickname)
     ).all()
-    rows = sorted(owners, key=lambda r: r[0].nickname) + sorted(
-        invited, key=lambda r: r[0].nickname
-    )
+    rows = [(eq.owner, OWNER), *invited]
     return [
         {
             "id": user.id,
@@ -79,16 +77,16 @@ class Here(BaseModel):
 @router.post("/equipments/{eq_id}/presence")
 def presence(eq_id: str, body: Here, request: Request, user: CurrentUser, allowed: Allowed, db: Db):
     """내가 보고 있다고 알리고 함께 보는 사람을 받는다. 보기 권한으로도 쓴다."""
-    allowed.equipment(eq_id, edit=False)
+    eq = allowed.equipment(eq_id, edit=False)
     board: Presence = request.app.state.presence
     board.mark(hash_token(request.cookies[COOKIE]), user.id, eq_id, body.unit_id)
-    return member_list(db, eq_id, board.viewing(eq_id))
+    return member_list(db, eq, board.viewing(eq_id))
 
 
 @router.get("/equipments/{eq_id}/members")
 def list_members(eq_id: str, request: Request, allowed: Allowed, db: Db):
-    allowed.equipment(eq_id)
-    return member_list(db, eq_id, request.app.state.presence.viewing(eq_id))
+    eq = allowed.equipment(eq_id)
+    return member_list(db, eq, request.app.state.presence.viewing(eq_id))
 
 
 class Invite(BaseModel):
@@ -96,15 +94,15 @@ class Invite(BaseModel):
     role: Role = "editor"
 
 
-@router.post("/equipments/{eq_id}/members", status_code=201, dependencies=[Depends(owner_only)])
+@router.post("/equipments/{eq_id}/members", status_code=201)
 def invite(eq_id: str, body: Invite, me: CurrentUser, allowed: Allowed, db: Db, now: Now):
-    """아이디나 닉네임이 정확히 같은 사람을 이 설비에 초대한다."""
-    allowed.equipment(eq_id)
+    """아이디나 닉네임이 정확히 같은 사람을 내 설비에 초대한다."""
+    eq = allowed.own_equipment(eq_id)
     name = body.name.lower()
     user = by_username(db, name) or db.scalar(select(User).where(func.lower(User.nickname) == name))
     if user is None:
         raise HTTPException(404, "그 아이디나 이름으로 가입한 사람이 없습니다.")
-    if user.role == OWNER or db.get(EquipmentMember, (eq_id, user.id)):
+    if user.id == eq.owner_id or db.get(EquipmentMember, (eq_id, user.id)):
         raise HTTPException(409, "이미 함께 보고 있는 사람입니다.")
     db.add(
         EquipmentMember(
@@ -126,18 +124,18 @@ class RoleBody(BaseModel):
     role: Role
 
 
-@router.patch(
-    "/equipments/{eq_id}/members/{user_id}", status_code=204, dependencies=[Depends(owner_only)]
-)
-def change_role(eq_id: str, user_id: str, body: RoleBody, db: Db):
+@router.patch("/equipments/{eq_id}/members/{user_id}", status_code=204)
+def change_role(eq_id: str, user_id: str, body: RoleBody, allowed: Allowed, db: Db):
+    allowed.own_equipment(eq_id)
     find_member(db, eq_id, user_id).role = body.role
     db.commit()
 
 
-@router.delete(
-    "/equipments/{eq_id}/members/{user_id}", status_code=204, dependencies=[Depends(owner_only)]
-)
-def remove_member(eq_id: str, user_id: str, db: Db):
+@router.delete("/equipments/{eq_id}/members/{user_id}", status_code=204)
+def remove_member(eq_id: str, user_id: str, me: CurrentUser, allowed: Allowed, db: Db):
+    """소유자가 내보내거나, 초대받은 사람이 스스로 나간다."""
+    if user_id != me.id:
+        allowed.own_equipment(eq_id)
     db.delete(find_member(db, eq_id, user_id))
     db.commit()
 

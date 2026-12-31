@@ -1,6 +1,6 @@
 """일일 보고서 생성. 줄 형식은 회사 양식이므로 바꾸지 않는다."""
 
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from datetime import date
 
 from sqlalchemy import select
@@ -47,8 +47,13 @@ def issue_line(issue: Issue, day: date) -> str | None:
     return f"{text} ({detail})" if detail else text
 
 
+def in_order(equipments: Iterable[Equipment], eq_ids: Collection[str]) -> list[Equipment]:
+    order = {eq_id: i for i, eq_id in enumerate(eq_ids)}
+    return sorted(equipments, key=lambda e: order[e.id])
+
+
 def build_report(db: Session, day: date, info: DayInfo | None, eq_ids: Collection[str]) -> str:
-    """eq_ids에 있는 설비만 넣는다."""
+    """eq_ids에 있는 설비만 그 순서대로 넣는다."""
     start, end = (info.start, info.end) if info else DEFAULT_HOURS
     out = [f"{day:%m/%d}({WEEKDAYS[day.weekday()]}) {start}~{end}"]
 
@@ -56,7 +61,6 @@ def build_report(db: Session, day: date, info: DayInfo | None, eq_ids: Collectio
     equipments = db.scalars(
         select(Equipment)
         .where(Equipment.id.in_(eq_ids))
-        .order_by(Equipment.position)
         .options(
             selectinload(Equipment.units).selectinload(Unit.items),
             selectinload(Equipment.units).selectinload(Unit.issues),
@@ -64,7 +68,7 @@ def build_report(db: Session, day: date, info: DayInfo | None, eq_ids: Collectio
     ).all()
 
     index = 0
-    for eq in equipments:
+    for eq in in_order(equipments, eq_ids):
         # 구분 -> (내용, 호기 유무) -> 호기 번호들. 구분은 처음 나온 순서대로 적는다.
         sections: dict[str, dict[tuple[str, bool], set[int]]] = {}
 

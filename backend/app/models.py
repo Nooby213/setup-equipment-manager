@@ -25,7 +25,7 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(50), unique=True)
     nickname: Mapped[str] = mapped_column(String(50), unique=True)
     password_hash: Mapped[str] = mapped_column(String(200))
-    # owner(관리자)는 모든 설비를 본다. 나머지는 비어 있고 EquipmentMember에 있는 설비만 본다.
+    # admin(관리자)은 계정을 관리한다. 설비 권한과는 상관없다.
     role: Mapped[str | None] = mapped_column(String(10))
 
 
@@ -37,10 +37,15 @@ class LoginSession(Base):
 
 
 class Equipment(Base):
+    """만든 사람(owner)이 관리하고, 다른 사람은 EquipmentMember로 초대받아야 본다."""
+
     __tablename__ = "equipments"
+    __table_args__ = (UniqueConstraint("owner_id", "name"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    name: Mapped[str] = mapped_column(String(100), unique=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(100))
     position: Mapped[int] = mapped_column(default=0)
+    owner: Mapped[User] = relationship()
     units: Mapped[list["Unit"]] = relationship(
         back_populates="equipment", order_by="Unit.number", passive_deletes=True
     )
@@ -48,7 +53,7 @@ class Equipment(Base):
 
 
 class EquipmentMember(Base):
-    """설비에 초대된 사람. 관리자는 여기에 없어도 모든 설비를 본다."""
+    """설비에 초대된 사람. 소유자는 여기에 넣지 않는다."""
 
     __tablename__ = "equipment_members"
     equipment_id: Mapped[str] = mapped_column(
