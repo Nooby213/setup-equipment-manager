@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, useEffect, useState } from 'react';
 import { createBrowserRouter, Navigate, NavLink, Outlet, RouterProvider } from 'react-router';
+import { AccountsPage } from './AccountsPage';
 import { api, ApiError, connection, meQuery, type User } from './api';
 import { Icon } from './icons';
 import { NoticeBell } from './Members';
@@ -19,6 +20,7 @@ const router = createBrowserRouter([
       { path: '/units/:unitId/issues/:issueId', element: <Workspace /> },
       { path: '/report', element: <ReportPage /> },
       { path: '/templates', element: <TemplatePage /> },
+      { path: '/members', element: <AccountsPage /> },
       { path: '/settings', element: <SettingsPage /> },
       { path: '*', element: <Navigate to="/" replace /> },
     ],
@@ -72,6 +74,12 @@ function Layout() {
           <Icon name="layers" />
           템플릿
         </NavLink>
+        {me.role === 'admin' && (
+          <NavLink to="/members">
+            <Icon name="users" />
+            회원관리
+          </NavLink>
+        )}
         <NavLink to="/settings">
           <Icon name="sliders" />
           설정

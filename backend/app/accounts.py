@@ -176,7 +176,7 @@ def find_user(db: Session, user_id: str) -> User:
     if user is None:
         raise HTTPException(404, "없는 계정입니다.")
     if user.role == ADMIN:
-        raise HTTPException(400, "관리자 계정은 여기서 바꿀 수 없습니다.")
+        raise HTTPException(400, "관리자 계정입니다. 관리자를 먼저 해제하세요.")
     return user
 
 
@@ -191,6 +191,22 @@ def reset_password(user_id: str, body: NewPassword, db: Db):
         set_password(db, find_user(db, user_id).username, body.password)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+    db.commit()
+
+
+class AdminBody(BaseModel):
+    admin: bool
+
+
+@admin.put("/{user_id}/admin", status_code=204)
+def set_admin(user_id: str, body: AdminBody, me: CurrentUser, db: Db):
+    """관리자로 지정하거나 해제한다. 관리자가 한 명도 남지 않는 일이 없게 자신은 해제할 수 없다."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(404, "없는 계정입니다.")
+    if user.id == me.id:
+        raise HTTPException(400, "내 관리자 권한은 다른 관리자만 바꿀 수 있습니다.")
+    user.role = ADMIN if body.admin else None
     db.commit()
 
 
