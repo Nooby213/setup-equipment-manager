@@ -8,7 +8,6 @@ import {
   type Report,
   reportQuery,
   useAction,
-  useCanEdit,
   type WorkLog,
 } from './api';
 import { PageHead, Panel, useUi } from './ui';
@@ -24,7 +23,7 @@ export function ReportPage() {
 
   return (
     <main className="page report">
-      <PageHead title="일일 보고서" sub="체크리스트와 문제 기록으로 자동 작성됩니다.">
+      <PageHead title="일일 보고서" sub="내가 볼 수 있는 설비의 기록으로 자동 작성되며, 근무 시간과 직접 수정한 내용은 나에게만 보입니다.">
         <div className="row dates head-actions">
           <button
             type="button"
@@ -62,9 +61,8 @@ export function ReportPage() {
 
 function Preview({ report }: { report: Report }) {
   const ui = useUi();
-  const canEdit = useCanEdit();
   const [draft, setDraft] = useState<string | null>(null);
-  // 수정을 시작할 때 저장돼 있던 직접 수정본. 그사이 다른 사람이 고쳤는지 서버가 비교한다.
+  // 수정을 시작할 때 저장돼 있던 직접 수정본. 그사이 다른 기기에서 고쳤는지 서버가 비교한다.
   const [base, setBase] = useState<string | null>(null);
   const saved = report.edited ? report.text : null;
   const save = useAction((v: { edited_report: string | null; base_edited_report: string | null }) =>
@@ -79,7 +77,7 @@ function Preview({ report }: { report: Report }) {
       const latest = await api<Report>('GET', `/reports/${report.date}`).catch(() => null);
       if (!latest) return ui.fail(e);
       const ok = await ui.confirm({
-        title: '그사이 다른 사람이 보고서를 수정했습니다',
+        title: '다른 기기에서 보고서를 수정했습니다',
         message: `지금 저장된 내용\n${latest.text}\n\n내가 쓴 내용으로 바꿀까요?`,
         ok: '내 내용으로 저장',
         cancel: '계속 수정',
@@ -140,25 +138,23 @@ function Preview({ report }: { report: Report }) {
       {report.edited && (
         <p className="notice">
           직접 수정한 보고서입니다. 이후 변경은 자동으로 반영되지 않습니다.
-          <button type="button" className="btn small" hidden={!canEdit} onClick={reset}>
+          <button type="button" className="btn small" onClick={reset}>
             자동 내용으로 되돌리기
           </button>
         </p>
       )}
       <pre className="report-text">{report.text}</pre>
       <div className="actions">
-        {canEdit && (
-          <button
-            type="button"
-            className="btn"
-            onClick={() => {
-              setBase(saved);
-              setDraft(report.text);
-            }}
-          >
-            직접 수정
-          </button>
-        )}
+        <button
+          type="button"
+          className="btn"
+          onClick={() => {
+            setBase(saved);
+            setDraft(report.text);
+          }}
+        >
+          직접 수정
+        </button>
         <button
           type="button"
           className="btn primary"
@@ -179,13 +175,14 @@ function Preview({ report }: { report: Report }) {
 
 function Inputs({ report }: { report: Report }) {
   const ui = useUi();
-  const canEdit = useCanEdit();
   const equipments = useQuery(equipmentsQuery).data ?? [];
   const [editing, setEditing] = useState<WorkLog | null>(null);
   const patch = useAction((body: { start?: string; end?: string }) =>
     api('PATCH', `/reports/${report.date}`, body),
   );
   const remove = useAction((id: string) => api('DELETE', `/logs/${id}`));
+  const editable = equipments.filter((e) => e.role !== 'viewer');
+  const canEdit = (id: string) => editable.some((e) => e.id === id);
   const name = (id: string) => equipments.find((e) => e.id === id)?.name ?? '';
 
   const time = (key: 'start' | 'end', label: string) => (
@@ -195,7 +192,6 @@ function Inputs({ report }: { report: Report }) {
         type="time"
         key={report[key]}
         defaultValue={report[key]}
-        disabled={!canEdit}
         onBlur={(e) => {
           const value = e.target.value;
           if (value && value !== report[key]) patch.mutate({ [key]: value }, { onError: ui.fail });
@@ -227,7 +223,7 @@ function Inputs({ report }: { report: Report }) {
               <button
                 type="button"
                 className="btn small"
-                hidden={!canEdit}
+                hidden={!canEdit(log.equipment_id)}
                 onClick={() => setEditing(log)}
               >
                 수정
@@ -235,7 +231,7 @@ function Inputs({ report }: { report: Report }) {
               <button
                 type="button"
                 className="btn small"
-                hidden={!canEdit}
+                hidden={!canEdit(log.equipment_id)}
                 onClick={async () => {
                   const message = `'${log.text}' 작업을 삭제할까요?`;
                   if (
@@ -251,16 +247,16 @@ function Inputs({ report }: { report: Report }) {
             </li>
           ))}
         </ul>
-        {!canEdit ? null : equipments.length > 0 ? (
+        {editable.length > 0 ? (
           <LogForm
             key={editing?.id ?? 'new'}
             date={report.date}
-            equipments={equipments}
+            equipments={editable}
             log={editing}
             onDone={() => setEditing(null)}
           />
         ) : (
-          <p className="empty">설비를 먼저 추가하세요.</p>
+          equipments.length === 0 && <p className="empty">볼 수 있는 설비가 없습니다.</p>
         )}
       </Panel>
     </div>

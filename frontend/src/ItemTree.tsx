@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { flushSync } from 'react-dom';
-import { type ItemNode, type Owner, type State, useCanEdit, useOwnerAction } from './api';
+import { type ItemNode, type Owner, type State, useOwnerAction } from './api';
 import { startDrag } from './drag';
 import { Icon } from './icons';
 import { Badge, useUi } from './ui';
@@ -25,10 +25,11 @@ export function ItemTree(props: {
   owner: Owner;
   items: ItemNode[];
   title: string;
+  canEdit: boolean;
   onIssue?: (itemId: string) => void;
   actions?: React.ReactNode;
 }) {
-  const { owner, items, title, onIssue } = props;
+  const { owner, items, title, canEdit, onIssue } = props;
   const ui = useUi();
   const action = useOwnerAction(owner);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -36,7 +37,6 @@ export function ItemTree(props: {
   const [pending, setPending] = useState<Record<string, State>>({});
   const [moves, setMoves] = useState<Moved[]>([]);
   const isUnit = owner.type === 'unit';
-  const canEdit = useCanEdit();
 
   const run = (method: string, path: string, body?: unknown) =>
     action.mutateAsync({ method, path, body }).catch(ui.fail);

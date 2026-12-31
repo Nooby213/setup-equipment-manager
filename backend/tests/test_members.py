@@ -1,8 +1,11 @@
+import io
+
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy import text
 
-from app import api
+from app import api, members
 from app.config import Settings
 from app.db import make_engine, migrate
 from app.main import create_app
@@ -17,84 +20,221 @@ def join(client, username="mate", nickname="동료"):
     return other, other.post("/api/signup", json=body)
 
 
-def invite(client, name, role="viewer"):
-    return client.post("/api/members", json={"name": name, "role": role})
+def invite(client, eq, name="동료", role="viewer"):
+    return client.post(f"/api/equipments/{eq}/members", json={"name": name, "role": role})
 
 
-def test_invite_defaults_to_editor(client):
-    join(client)
-    assert client.post("/api/members", json={"name": "동료"}).json()["role"] == "editor"
-
-
-def test_signup_sees_nothing_until_invited(client, h):
-    h.equipment()
+def member(client, eq, role):
     mate, r = join(client)
-    assert r.status_code == 201 and r.json()["role"] is None
-    for url in ("/api/equipments", "/api/reports/2026-12-28", "/api/members"):
-        assert mate.get(url).status_code == 403
-    assert invite(client, "MATE").json()["role"] == "viewer"
-    assert len(mate.get("/api/equipments").json()) == 1
+    assert invite(client, eq, role=role).status_code == 201
+    return mate, r.json()["id"]
 
 
-def test_uninvited_user_is_blocked_from_every_board_route(client):
+DAY = "2026-12-28"
+PNG = b"not checked"
+UUID = "00000000-0000-0000-0000-000000000000"
+
+
+@pytest.fixture
+def data(client, h, eq):
+    """모든 종류의 데이터가 하나씩 있는 설비"""
+    [unit] = h.units(eq, "1")
+    issue = "11111111-1111-1111-1111-111111111111"
+    body = {"occurred_on": DAY, "symptom": "비밀 증상"}
+    assert client.put(f"/api/units/{unit}/issues/{issue}", json=body).status_code == 200
+    photo = "22222222-2222-2222-2222-222222222222"
+    image = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(image, "PNG")
+    r = client.put(f"/api/issues/{issue}/photos/{photo}", files={"file": image.getvalue()})
+    assert r.status_code == 204
+    log = {"date": DAY, "equipment_id": eq, "category": "검토", "text": "비밀 작업"}
+    return {
+        "eq_id": eq,
+        "unit_id": unit,
+        "issue_id": issue,
+        "photo_id": photo,
+        "item_id": h.item(unit, "로봇")["id"],
+        "log_id": client.post("/api/logs", json=log).json()["id"],
+        "day": DAY,
+        "user_id": UUID,
+    }
+
+
+# 설비 하나에 딸리지 않은 주소. 아래 테스트에서 따로 확인한다.
+SHARED = {"/equipments", "/reports/{day}", "/notifications", "/notifications/seen"}
+
+
+def bodies(data):
+    """형식이 맞는 요청이어야 권한 확인까지 간다."""
+    source = {"type": "unit", "id": data["unit_id"]}
+    issue = {"occurred_on": DAY, "symptom": "x"}
+    log = {"date": DAY, "equipment_id": data["eq_id"], "category": "검토", "text": "x"}
+    return {
+        ("PATCH", "/equipments/{eq_id}"): {"name": "x"},
+        ("POST", "/equipments/{eq_id}/move"): {"direction": 1},
+        ("PUT", "/equipments/{eq_id}/template"): source,
+        ("POST", "/equipments/{eq_id}/template/apply"): {"unit_ids": [], "remove": False},
+        ("POST", "/equipments/{eq_id}/units"): {"numbers": "9", "source": source},
+        ("PATCH", "/units/{unit_id}"): {"number": 9},
+        ("PATCH", "/units"): {"ids": [data["unit_id"]], "due_on": None},
+        ("POST", "/units/delete"): {"ids": [data["unit_id"]]},
+        ("POST", "/items"): {"owner": source, "names": "x"},
+        ("PATCH", "/items/{item_id}"): {"name": "x"},
+        ("POST", "/items/{item_id}/move"): {"before_id": None},
+        ("PUT", "/items/{item_id}/state"): {"state": "Done"},
+        ("PUT", "/units/{unit_id}/issues/{issue_id}"): issue,
+        ("POST", "/logs"): log,
+        ("PUT", "/logs/{log_id}"): {**log, "base_version": 1},
+        ("POST", "/equipments/{eq_id}/presence"): {"unit_id": ""},
+        ("POST", "/equipments/{eq_id}/members"): {"name": "동료"},
+        ("PATCH", "/equipments/{eq_id}/members/{user_id}"): {"role": "viewer"},
+    }
+
+
+def requests(data):
+    """모든 데이터 주소를 실제로 있는 id로 부른다. 새 주소를 추가해도 자동으로 들어온다."""
+    json = bodies(data)
+    for route in [*api.router.routes, *members.router.routes]:
+        if route.path in SHARED:
+            continue
+        for method in sorted(route.methods):
+            args = {}
+            if (method, route.path) in json:
+                args["json"] = json[method, route.path]
+            elif method in ("POST", "PUT") and ("file" in route.path or "photo" in route.path):
+                args["files"] = {"file": PNG}
+            elif route.path == "/import/data":
+                args["files"] = {"file": PNG}
+            yield method, route.path, "/api" + route.path.format(**data), args
+
+
+@pytest.mark.parametrize("invited_elsewhere", [False, True])
+def test_outsider_cannot_reach_any_equipment_data(client, h, data, invited_elsewhere):
     mate, _ = join(client)
-    dummy = "00000000-0000-0000-0000-000000000000"
-    for route in api.router.routes:
-        path = "/api" + route.path
-        for part in route.path.split("/"):
-            if part.startswith("{"):
-                path = path.replace(part, "2026-01-01" if part == "{day}" else dummy)
-        for method in route.methods:
-            assert mate.request(method, path).status_code == 403, (method, path)
+    if invited_elsewhere:
+        invite(client, h.equipment("다른 설비"), role="editor")
+    before = client.get("/api/equipments").json()
+    for method, path, url, args in requests(data):
+        r = mate.request(method, url, params={"name": "x"}, **args)
+        assert r.status_code in (403, 404), (method, path, r.status_code, r.text)
+    assert client.get("/api/equipments").json() == before
+    assert [e["name"] for e in mate.get("/api/equipments").json()] == (
+        ["다른 설비"] if invited_elsewhere else []
+    )
+    report = mate.get(f"/api/reports/{DAY}")
+    assert report.json()["logs"] == [] and "비밀" not in report.text
 
 
-def test_viewer_cannot_change_anything(client, h):
-    mate, _ = join(client)
-    invite(client, "동료")
-    dummy = "00000000-0000-0000-0000-000000000000"
-    for route in api.router.routes:
-        path = "/api" + route.path
-        for part in route.path.split("/"):
-            if part.startswith("{"):
-                path = path.replace(part, "2026-01-01" if part == "{day}" else dummy)
-        for method in route.methods - {"GET"}:
-            assert mate.request(method, path).status_code == 403, (method, path)
+def test_viewer_reads_but_cannot_change(client, data):
+    mate, _ = member(client, data["eq_id"], "viewer")
+    owner_only = ("/import", "/members/")
+    for method, path, url, args in requests(data):
+        r = mate.request(method, url, params={"name": "x"}, **args)
+        readable = method == "GET" and not path.startswith(owner_only[0])
+        ok = readable or path.endswith("/presence")
+        assert r.status_code == (200 if ok else 403), (method, path, r.status_code, r.text)
+    assert "비밀 증상" in mate.get(f"/api/reports/{DAY}").json()["text"]
 
 
-def test_editor_can_edit_but_not_invite(client):
-    mate, _ = join(client)
-    join(client, "third", "셋째")
-    uid = invite(client, "동료", "editor").json()["id"]
-    assert mate.post("/api/equipments", json={"name": "설비"}).status_code == 201
-    assert invite(mate, "셋째").status_code == 403
-    assert mate.patch(f"/api/members/{uid}", json={"role": "viewer"}).status_code == 403
-    assert mate.delete(f"/api/members/{uid}").status_code == 403
+def test_editor_edits_only_invited_equipment(client, h, data):
+    other = h.equipment("다른 설비")
+    h.add("template", other, "비공개")
+    mate, uid = member(client, data["eq_id"], "editor")
+    eq, unit = data["eq_id"], data["unit_id"]
+    assert [(e["name"], e["role"]) for e in mate.get("/api/equipments").json()] == [
+        ("설비A", "editor")
+    ]
+    state = mate.put(f"/api/items/{data['item_id']}/state", json={"state": "Done"})
+    assert state.status_code == 200
+    # 볼 수 없는 설비의 구조를 복제하거나, 볼 수 없는 설비로 작업을 옮길 수 없다.
+    source = {"type": "template", "id": other}
+    assert mate.put(f"/api/equipments/{eq}/template", json=source).status_code == 404
+    add = {"numbers": "9", "source": source}
+    assert mate.post(f"/api/equipments/{eq}/units", json=add).status_code == 404
+    log = {"date": DAY, "equipment_id": other, "category": "검토", "text": "x", "base_version": 1}
+    assert mate.put(f"/api/logs/{data['log_id']}", json=log).status_code == 404
+    # 일부만 권한이 있는 일괄 변경은 아무것도 바꾸지 않는다.
+    [hidden] = h.units(other, "1")
+    assert mate.post("/api/units/delete", json={"ids": [unit, hidden]}).status_code == 404
+    assert client.get(f"/api/units/{unit}").status_code == 200
+    # 설비를 만들고 지우는 일과 초대는 관리자만 한다.
+    assert mate.post("/api/equipments", json={"name": "새 설비"}).status_code == 403
+    assert mate.delete(f"/api/equipments/{eq}").status_code == 403
+    assert mate.delete(f"/api/equipments/{eq}/members/{uid}").status_code == 403
 
 
-def test_change_role_and_remove(client):
-    mate, _ = join(client)
-    uid = invite(client, "동료").json()["id"]
-    assert [m["role"] for m in mate.get("/api/members").json()] == ["owner", "viewer"]
-    client.patch(f"/api/members/{uid}", json={"role": "editor"})
-    assert mate.post("/api/equipments", json={"name": "설비"}).status_code == 201
-    assert client.delete(f"/api/members/{uid}").status_code == 204
-    assert mate.get("/api/equipments").status_code == 403
-    assert mate.get("/api/me").json()["role"] is None
-    assert client.delete(f"/api/members/{uid}").status_code == 404
-
-
-def test_owner_cannot_be_changed(client):
-    uid = client.get("/api/me").json()["id"]
-    assert client.patch(f"/api/members/{uid}", json={"role": "viewer"}).status_code == 400
-    assert client.delete(f"/api/members/{uid}").status_code == 400
-
-
-def test_invite_errors(client):
-    assert invite(client, "없는사람").status_code == 404
+def test_invite_defaults_to_editor_and_accepts_id(client, eq):
     join(client)
-    assert invite(client, "동료", "owner").status_code == 422
-    assert invite(client, "동료").status_code == 201
-    assert invite(client, "mate").status_code == 409
+    r = client.post(f"/api/equipments/{eq}/members", json={"name": "MATE"})
+    assert r.status_code == 201 and r.json()["role"] == "editor"
+
+
+def test_change_role_and_remove(client, eq):
+    mate, uid = member(client, eq, "viewer")
+    url = f"/api/equipments/{eq}/members"
+    assert [m["role"] for m in mate.get(url).json()] == ["owner", "viewer"]
+    assert client.patch(f"{url}/{uid}", json={"role": "editor"}).status_code == 204
+    assert mate.get("/api/equipments").json()[0]["role"] == "editor"
+    assert client.delete(f"{url}/{uid}").status_code == 204
+    assert mate.get("/api/equipments").json() == []
+    assert mate.get("/api/notifications").json() == []
+    assert client.delete(f"{url}/{uid}").status_code == 404
+
+
+def test_invite_errors(client, eq):
+    assert invite(client, eq, "없는사람").status_code == 404
+    join(client)
+    assert invite(client, eq, role="owner").status_code == 422
+    assert invite(client, eq).status_code == 201
+    assert invite(client, eq, "mate").status_code == 409
+    assert invite(client, eq, "tester").status_code == 409  # 관리자는 이미 모든 설비를 본다
+
+
+def test_notification_until_seen(client, h, eq):
+    mate, _ = member(client, eq, "editor")
+    [n] = mate.get("/api/notifications").json()
+    assert (n["equipment_name"], n["invited_by"], n["seen"]) == ("설비A", "tester", False)
+    invite(client, h.equipment("설비B"))
+    seen = {"equipment_ids": [eq]}
+    assert mate.post("/api/notifications/seen", json=seen).status_code == 204
+    left = {n["equipment_name"]: n["seen"] for n in mate.get("/api/notifications").json()}
+    assert left == {"설비A": True, "설비B": False}
+    assert client.get("/api/notifications").json() == []
+
+
+def test_presence(client, h, eq, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(members.time, "monotonic", lambda: now[0])
+    mate, _ = member(client, eq, "viewer")
+    [unit] = h.units(eq, "1")
+    url = f"/api/equipments/{eq}/presence"
+
+    def online():
+        rows = client.post(url, json={"unit_id": ""}).json()
+        return {m["nickname"]: m["unit_ids"] for m in rows if m["online"]}
+
+    assert online() == {"tester": [""]}
+    mate.post(url, json={"unit_id": unit})
+    assert online() == {"tester": [""], "동료": [unit]}
+    now[0] += 10
+    client.post(url, json={"unit_id": ""})
+    now[0] += 6  # 신호가 끊긴 지 15초가 지난 사람만 빠진다
+    assert online() == {"tester": [""]}
+    mate.post(url, json={"unit_id": unit})
+    mate.post("/api/logout")
+    assert online() == {"tester": [""]}
+
+
+def test_report_edits_are_personal(client, data):
+    mate, _ = member(client, data["eq_id"], "viewer")
+    url = f"/api/reports/{DAY}"
+    assert client.patch(url, json={"edited_report": "내 보고서", "start": "07:00"}).is_success
+    r = mate.get(url).json()
+    assert r["start"] == "08:00" and not r["edited"] and "비밀 작업" in r["text"]
+    assert mate.patch(url, json={"end": "20:00"}).json()["end"] == "20:00"
+    assert client.get(url).json()["end"] == "17:00"
+    outsider, _ = join(client, "third", "셋째")
+    assert outsider.patch(url, json={"end": "20:00"}).status_code == 403
 
 
 @pytest.mark.parametrize(
@@ -111,12 +251,12 @@ def test_signup_names(client, username, nickname, code):
     assert join(client, username, nickname)[1].status_code == code
 
 
-def test_nickname_change(client):
+def test_nickname_change(client, eq):
     mate, _ = join(client)
     assert mate.patch("/api/me", json={"nickname": "TESTER"}).status_code == 409
     assert mate.patch("/api/me", json={"nickname": "새이름"}).json()["nickname"] == "새이름"
-    assert invite(client, "동료").status_code == 404
-    assert invite(client, "새이름").status_code == 201
+    assert invite(client, eq, "동료").status_code == 404
+    assert invite(client, eq, "새이름").status_code == 201
 
 
 def test_signup_limits(client):
@@ -157,3 +297,39 @@ def test_admin_is_created_even_if_someone_signed_up_first(tmp_path, database_url
     with TestClient(create_app(Settings(**base, **admin, cookie_secure=False))) as c:
         r = c.post("/api/login", json={"username": "boss", "password": "correct-horse"})
         assert r.json()["role"] == "owner"
+
+
+def test_board_members_move_to_every_equipment(tmp_path, database_url):
+    """전체를 함께 보던 멤버는 지금 있는 설비에서 같은 권한을 유지한다."""
+    from alembic import command
+    from alembic.config import Config
+
+    engine = make_engine(
+        Settings(_env_file=None, data_dir=tmp_path, database_url=database_url).db_url
+    )
+    cfg = Config()
+    cfg.set_main_option("script_location", "migrations")
+    with engine.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0003")
+        for uid, role in (("1", "'owner'"), ("2", "'viewer'"), ("3", "NULL")):
+            conn.execute(
+                text(
+                    "INSERT INTO users (id, username, nickname, password_hash, role) "
+                    f"VALUES ('{uid}', 'u{uid}', 'n{uid}', 'x', {role})"
+                )
+            )
+        conn.execute(text("INSERT INTO equipments (id, name, position) VALUES ('e', 'M2', 0)"))
+        conn.execute(text("INSERT INTO day_infos VALUES ('2026-12-28', '07:00', '19:00', '수정')"))
+    migrate(engine)
+    with engine.begin() as conn:
+        found = conn.execute(text("SELECT user_id, role, seen FROM equipment_members"))
+        assert [tuple(r) for r in found] == [("2", "viewer", True)]
+        roles = conn.execute(text("SELECT role FROM users ORDER BY id")).scalars().all()
+        assert roles == ["owner", None, None]
+        days = conn.execute(text("SELECT user_id, start, edited_report FROM day_infos"))
+        assert [tuple(r) for r in days] == [("1", "07:00", "수정")]
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0003")
+        assert conn.execute(text("SELECT start FROM day_infos")).scalar() == "07:00"
+    engine.dispose()

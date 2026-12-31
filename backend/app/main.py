@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
-from . import accounts, api
+from . import accounts, api, members
 from .auth import LoginThrottle, set_password
 from .config import Settings
 from .db import make_engine, migrate
@@ -44,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.tz = ZoneInfo(settings.timezone)
     app.state.throttle = LoginThrottle()
+    app.state.presence = members.Presence()
     app.state.signup_throttle = LoginThrottle(limit=20, window=3600)
 
     @app.middleware("http")
@@ -77,6 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(accounts.public, prefix="/api")
     app.include_router(accounts.account, prefix="/api")
+    app.include_router(members.router, prefix="/api")
     app.include_router(api.router, prefix="/api")
 
     @app.get("/healthz")

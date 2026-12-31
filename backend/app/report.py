@@ -1,12 +1,12 @@
 """일일 보고서 생성. 줄 형식은 회사 양식이므로 바꾸지 않는다."""
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from datetime import date
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from .models import DayInfo, Equipment, Issue, Item, Unit, WorkLog
+from .models import DEFAULT_HOURS, DayInfo, Equipment, Issue, Item, Unit, WorkLog
 from .ranges import format_numbers
 from .tree import DOING, DONE, Node, build
 
@@ -47,14 +47,15 @@ def issue_line(issue: Issue, day: date) -> str | None:
     return f"{text} ({detail})" if detail else text
 
 
-def build_report(db: Session, day: date) -> str:
-    info = db.get(DayInfo, day)
-    start, end = (info.start, info.end) if info else ("08:00", "18:00")
+def build_report(db: Session, day: date, info: DayInfo | None, eq_ids: Collection[str]) -> str:
+    """eq_ids에 있는 설비만 넣는다."""
+    start, end = (info.start, info.end) if info else DEFAULT_HOURS
     out = [f"{day:%m/%d}({WEEKDAYS[day.weekday()]}) {start}~{end}"]
 
     logs = db.scalars(select(WorkLog).where(WorkLog.date == day).order_by(WorkLog.created_at)).all()
     equipments = db.scalars(
         select(Equipment)
+        .where(Equipment.id.in_(eq_ids))
         .order_by(Equipment.position)
         .options(
             selectinload(Equipment.units).selectinload(Unit.items),

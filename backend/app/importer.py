@@ -93,10 +93,11 @@ def _open(raw: bytes):
 
 
 def import_data(
-    db: Session, raw: bytes, tz: ZoneInfo, now: datetime, replace: bool = False
+    db: Session, raw: bytes, tz: ZoneInfo, now: datetime, user_id: str, replace: bool = False
 ) -> dict:
+    """근무 시간과 직접 수정한 보고서는 user_id의 것으로 넣는다."""
     with _open(raw) as data:
-        return _import(db, data, tz, now, replace)
+        return _import(db, data, tz, now, user_id, replace)
 
 
 def export_template(name: str, nodes: list[Node]) -> dict:
@@ -143,7 +144,9 @@ def _file_names(nodes: list) -> list:
     ]
 
 
-def _import(db: Session, data: dict, tz: ZoneInfo, now: datetime, replace: bool) -> dict:
+def _import(
+    db: Session, data: dict, tz: ZoneInfo, now: datetime, user_id: str, replace: bool
+) -> dict:
     result = {
         "equipments": 0,
         "templates": 0,
@@ -217,11 +220,11 @@ def _import(db: Session, data: dict, tz: ZoneInfo, now: datetime, replace: bool)
         start = _get(day, "Start", str, "08:00")[:5]
         end = _get(day, "End", str, "18:00")[:5]
         edited = _get(day, "EditedReport", str, None)
-        # WPF는 날짜를 보기만 해도 기본값을 저장하므로 의미 있는 날만 가져온다.
-        if db.get(DayInfo, when) or (start, end, edited) == ("08:00", "18:00", None):
+        # WPF는 날짜를 보기만 해도 기본값(08:00~18:00)을 저장하므로 의미 있는 날만 가져온다.
+        if db.get(DayInfo, (user_id, when)) or (start, end, edited) == ("08:00", "18:00", None):
             continue
         edited = edited.replace("\r\n", "\n") if edited is not None else None
-        db.add(DayInfo(date=when, start=start, end=end, edited_report=edited))
+        db.add(DayInfo(user_id=user_id, date=when, start=start, end=end, edited_report=edited))
         result["days"] += 1
     db.flush()
     return result
