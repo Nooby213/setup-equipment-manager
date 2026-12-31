@@ -20,7 +20,8 @@ from .models import (
     WorkLog,
 )
 
-OWNER, EDITOR = "owner", "editor"
+ADMIN = "admin"  # User.role
+OWNER, EDITOR = "owner", "editor"  # 설비에서의 권한
 NOT_FOUND = "삭제되었거나 볼 수 없는 항목입니다. 화면을 새로 고치세요."
 
 
@@ -50,8 +51,8 @@ def current_user(request: Request, db: Db, now: Now) -> User:
 CurrentUser = Annotated[User, Depends(current_user)]
 
 
-def owner_only(user: CurrentUser) -> User:
-    if user.role != OWNER:
+def admin_only(user: CurrentUser) -> User:
+    if user.role != ADMIN:
         raise HTTPException(403, "관리자만 할 수 있습니다.")
     return user
 
@@ -68,18 +69,24 @@ class Access:
         self.edit = request.method != "GET"
 
     def roles(self) -> dict[str, str]:
-        """볼 수 있는 설비 id -> 권한"""
-        if self.user.role == OWNER:
-            return dict.fromkeys(self.db.scalars(select(Equipment.id)), OWNER)
-        mine = select(EquipmentMember.equipment_id, EquipmentMember.role).where(
-            EquipmentMember.user_id == self.user.id
+        """볼 수 있는 설비 id -> 권한. 내 설비가 정한 순서대로 먼저, 초대받은 설비가 그다음이다."""
+        mine = (
+            select(Equipment.id)
+            .where(Equipment.owner_id == self.user.id)
+            .order_by(Equipment.position)
         )
-        return {eq_id: role for eq_id, role in self.db.execute(mine)}
+        invited = (
+            select(EquipmentMember.equipment_id, EquipmentMember.role)
+            .where(EquipmentMember.user_id == self.user.id)
+            .order_by(EquipmentMember.created_at, EquipmentMember.equipment_id)
+        )
+        roles = dict.fromkeys(self.db.scalars(mine), OWNER)
+        return roles | {eq_id: role for eq_id, role in self.db.execute(invited)}
 
-    def check(self, eq_id: str, edit: bool | None = None) -> None:
-        if self.user.role == OWNER:
+    def check(self, eq: Equipment, edit: bool | None = None) -> None:
+        if eq.owner_id == self.user.id:
             return
-        member = self.db.get(EquipmentMember, (eq_id, self.user.id))
+        member = self.db.get(EquipmentMember, (eq.id, self.user.id))
         if member is None:
             raise HTTPException(404, NOT_FOUND)
         if (self.edit if edit is None else edit) and member.role != EDITOR:
@@ -93,22 +100,30 @@ class Access:
 
     def equipment(self, key: str, edit: bool | None = None) -> Equipment:
         row = self._find(Equipment, key)
-        self.check(row.id, edit)
+        self.check(row, edit)
+        return row
+
+    def own_equipment(self, key: str) -> Equipment:
+        """이름 변경, 삭제, 초대처럼 소유자만 하는 일에 쓴다."""
+        row = self.equipment(key, edit=False)
+        if row.owner_id != self.user.id:
+            raise HTTPException(403, "설비를 만든 사람만 할 수 있습니다.")
         return row
 
     def unit(self, key: str, edit: bool | None = None) -> Unit:
         row = self._find(Unit, key)
-        self.check(row.equipment_id, edit)
+        self.check(row.equipment, edit)
         return row
 
     def item(self, key: str) -> Item:
         row = self._find(Item, key)
-        self.check(row.equipment_id or self._find(Unit, row.unit_id).equipment_id)
+        eq_id = row.equipment_id or self._find(Unit, row.unit_id).equipment_id
+        self.equipment(eq_id)
         return row
 
     def issue(self, key: str) -> Issue:
         row = self._find(Issue, key)
-        self.check(row.unit.equipment_id)
+        self.check(row.unit.equipment)
         return row
 
     def photo(self, key: str) -> Photo:
@@ -118,14 +133,14 @@ class Access:
 
     def log(self, key: str) -> WorkLog:
         row = self._find(WorkLog, key)
-        self.check(row.equipment_id)
+        self.equipment(row.equipment_id)
         return row
 
     def units(self, keys: list[str]) -> None:
         """여러 호기를 한 번에 바꿀 수 있는지. 이미 삭제된 호기는 무시한다."""
         eq_ids = select(Unit.equipment_id).where(Unit.id.in_(keys)).distinct()
         for eq_id in self.db.scalars(eq_ids).all():
-            self.check(eq_id)
+            self.equipment(eq_id)
 
 
 Allowed = Annotated[Access, Depends(Access)]

@@ -11,13 +11,12 @@ import {
   noticesQuery,
   presenceQuery,
   useAction,
-  useIsOwner,
 } from './api';
 import { Icon } from './icons';
 import { Modal, useUi } from './ui';
 import { lastEquipment } from './util';
 
-const ROLE_TEXT = { owner: '관리자', editor: '보기와 수정', viewer: '보기만' };
+const ROLE_TEXT = { owner: '소유자', editor: '보기와 수정', viewer: '보기만' };
 
 const Face = ({ member: m }: { member: Member }) => (
   <span className={m.online ? 'avatar face online' : 'avatar face'} aria-hidden="true">
@@ -27,7 +26,7 @@ const Face = ({ member: m }: { member: Member }) => (
 
 /** 이 설비를 지금 같이 보고 있는 사람. 누르면 전체 멤버와 초대 창이 열린다. */
 export function MemberBar({ eq, unitId }: { eq: Equipment; unitId: string }) {
-  const isOwner = useIsOwner();
+  const isOwner = eq.role === 'owner';
   const me = useQuery(meQuery).data;
   const [open, setOpen] = useState(false);
   const { data: members, error } = useQuery({
@@ -68,12 +67,25 @@ export function MemberBar({ eq, unitId }: { eq: Equipment; unitId: string }) {
 function MembersDialog(props: { eq: Equipment; members: Member[]; onClose: () => void }) {
   const { eq, members } = props;
   const ui = useUi();
-  const isOwner = useIsOwner();
+  const isOwner = eq.role === 'owner';
+  const me = useQuery(meQuery).data;
+  const navigate = useNavigate();
   const path = `/equipments/${eq.id}/members`;
   const change = useAction((v: { id: string; role: string }) =>
     api('PATCH', `${path}/${v.id}`, { role: v.role }),
   );
   const remove = useAction((id: string) => api('DELETE', `${path}/${id}`));
+  const leave = async (id: string) => {
+    const message = `${eq.name} 설비에서 나갈까요?\n다시 보려면 ${eq.owner}님이 초대해야 합니다.`;
+    if (!(await ui.confirm({ title: '나가기', message, ok: '나가기', danger: true }))) return;
+    remove.mutate(id, {
+      onError: ui.fail,
+      onSuccess: () => {
+        props.onClose();
+        void navigate('/', { replace: true });
+      },
+    });
+  };
   const where = (m: Member) => {
     if (!m.online) return '';
     const numbers = eq.units.filter((u) => m.unit_ids.includes(u.id)).map((u) => u.number);
@@ -83,11 +95,11 @@ function MembersDialog(props: { eq: Equipment; members: Member[]; onClose: () =>
     <Modal onClose={props.onClose} label={`${eq.name} 멤버`}>
       <h2>{eq.name} 멤버</h2>
       <p className="muted">
-        초대받은 사람은 이 설비의 셋업 현황만 봅니다. 관리자는 모든 설비를 봅니다.
+        초대받은 사람만 이 설비를 볼 수 있습니다. 초대는 소유자가 합니다.
       </p>
       <ul className="lines">
         {members.map((m) => (
-          <li key={m.id} className="row">
+          <li key={m.id} className="row member">
             <Face member={m} />
             <div className="grow">
               <b>{m.nickname}</b> <span className="muted">{m.username}</span>
@@ -119,7 +131,14 @@ function MembersDialog(props: { eq: Equipment; members: Member[]; onClose: () =>
                 </button>
               </>
             ) : (
-              <span className="muted">{ROLE_TEXT[m.role]}</span>
+              <>
+                <span className="muted">{ROLE_TEXT[m.role]}</span>
+                {!isOwner && m.id === me?.id && (
+                  <button type="button" className="btn small" onClick={() => leave(m.id)}>
+                    나가기
+                  </button>
+                )}
+              </>
             )}
           </li>
         ))}

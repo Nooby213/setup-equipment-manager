@@ -95,7 +95,7 @@ def _open(raw: bytes):
 def import_data(
     db: Session, raw: bytes, tz: ZoneInfo, now: datetime, user_id: str, replace: bool = False
 ) -> dict:
-    """근무 시간과 직접 수정한 보고서는 user_id의 것으로 넣는다."""
+    """user_id의 설비와 보고서로 넣는다. 초대받은 다른 사람의 설비는 건드리지 않는다."""
     with _open(raw) as data:
         return _import(db, data, tz, now, user_id, replace)
 
@@ -160,8 +160,9 @@ def _import(
         "skipped_templates": [],
     }
     equipment_ids: dict[str, str] = {}
-    existing = {e.name.lower(): e for e in db.scalars(select(Equipment))}
-    position = db.scalar(select(func.max(Equipment.position)))
+    mine = Equipment.owner_id == user_id
+    existing = {e.name.lower(): e for e in db.scalars(select(Equipment).where(mine))}
+    position = db.scalar(select(func.max(Equipment.position)).where(mine))
     position = -1 if position is None else position
 
     for src in _get(data, "Equipments", list, []):
@@ -171,7 +172,7 @@ def _import(
         eq = existing.get(name.lower())
         if eq is None:
             position += 1
-            eq = Equipment(name=name, position=position)
+            eq = Equipment(owner_id=user_id, name=name, position=position)
             db.add(eq)
             db.flush()
             existing[name.lower()] = eq

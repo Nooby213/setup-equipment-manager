@@ -6,11 +6,11 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from . import photos, tree
-from .deps import NOT_FOUND, Allowed, CurrentUser, Db, Now, current_user, owner_only
+from .deps import NOT_FOUND, Allowed, CurrentUser, Db, Now, current_user
 from .importer import InvalidData, export_template, import_data, import_template
 from .models import (
     DEFAULT_HOURS,
@@ -23,7 +23,7 @@ from .models import (
     WorkLog,
 )
 from .ranges import format_numbers, parse_numbers
-from .report import build_report
+from .report import build_report, in_order
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 ItemName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -36,7 +36,6 @@ Time = Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
 
 # 데이터는 반드시 Allowed로 찾는다. 초대받은 설비인지, 편집 권한이 있는지를 거기서 확인한다.
 router = APIRouter(dependencies=[Depends(current_user)])
-OWNER_ONLY = [Depends(owner_only)]
 
 
 CONFLICT = "그사이 다른 사람이 수정했습니다."
@@ -131,8 +130,8 @@ def list_equipments(allowed: Allowed, db: Db):
     rows = db.scalars(
         select(Equipment)
         .where(Equipment.id.in_(roles))
-        .order_by(Equipment.position)
         .options(
+            selectinload(Equipment.owner),
             selectinload(Equipment.units).selectinload(Unit.items),
             selectinload(Equipment.units).selectinload(Unit.issues),
             selectinload(Equipment.template),
@@ -143,10 +142,11 @@ def list_equipments(allowed: Allowed, db: Db):
             "id": e.id,
             "name": e.name,
             "role": roles[e.id],
+            "owner": e.owner.nickname,
             "has_template": bool(e.template),
             "units": [unit_summary(u) for u in e.units],
         }
-        for e in rows
+        for e in in_order(rows, roles)
     ]
 
 
@@ -154,26 +154,32 @@ class EquipmentBody(BaseModel):
     name: Name
 
 
-def check_equipment_name(db: Session, name: str, self_id: str | None = None) -> None:
-    for e in db.scalars(select(Equipment)):
+def own_equipments(db: Session, user_id: str) -> list[Equipment]:
+    mine = select(Equipment).where(Equipment.owner_id == user_id).order_by(Equipment.position)
+    return list(db.scalars(mine))
+
+
+def check_equipment_name(db: Session, user_id: str, name: str, self_id: str | None = None) -> None:
+    for e in own_equipments(db, user_id):
         if e.id != self_id and e.name.lower() == name.lower():
             raise HTTPException(409, "같은 이름의 설비가 있습니다.")
 
 
-@router.post("/equipments", status_code=201, dependencies=OWNER_ONLY)
-def add_equipment(body: EquipmentBody, db: Db):
-    check_equipment_name(db, body.name)
-    last = db.scalar(select(func.max(Equipment.position)))
-    eq = Equipment(name=body.name, position=0 if last is None else last + 1)
+@router.post("/equipments", status_code=201)
+def add_equipment(body: EquipmentBody, user: CurrentUser, db: Db):
+    """누구나 자기 설비를 만들 수 있다. 만든 사람이 소유자가 된다."""
+    check_equipment_name(db, user.id, body.name)
+    last = max((e.position for e in own_equipments(db, user.id)), default=-1)
+    eq = Equipment(owner_id=user.id, name=body.name, position=last + 1)
     db.add(eq)
     db.commit()
     return {"id": eq.id}
 
 
-@router.patch("/equipments/{eq_id}", status_code=204, dependencies=OWNER_ONLY)
+@router.patch("/equipments/{eq_id}", status_code=204)
 def rename_equipment(eq_id: str, body: EquipmentBody, allowed: Allowed, db: Db):
-    eq = allowed.equipment(eq_id)
-    check_equipment_name(db, body.name, eq_id)
+    eq = allowed.own_equipment(eq_id)
+    check_equipment_name(db, eq.owner_id, body.name, eq_id)
     eq.name = body.name
     db.commit()
 
@@ -188,19 +194,19 @@ def swap(rows: list, index: int, direction: int) -> None:
         rows[index], rows[other] = rows[other], rows[index]
 
 
-@router.post("/equipments/{eq_id}/move", status_code=204, dependencies=OWNER_ONLY)
+@router.post("/equipments/{eq_id}/move", status_code=204)
 def move_equipment(eq_id: str, body: Move, allowed: Allowed, db: Db):
-    eq = allowed.equipment(eq_id)
-    rows = list(db.scalars(select(Equipment).order_by(Equipment.position)))
+    eq = allowed.own_equipment(eq_id)
+    rows = own_equipments(db, eq.owner_id)
     swap(rows, rows.index(eq), body.direction)
     for i, row in enumerate(rows):
         row.position = i
     db.commit()
 
 
-@router.delete("/equipments/{eq_id}", status_code=204, dependencies=OWNER_ONLY)
+@router.delete("/equipments/{eq_id}", status_code=204)
 def delete_equipment(eq_id: str, allowed: Allowed, db: Db):
-    eq = allowed.equipment(eq_id)
+    eq = allowed.own_equipment(eq_id)
     db.delete(eq)
     db.commit()
 
@@ -682,8 +688,6 @@ class ReportPatch(BaseModel):
 @router.patch("/reports/{day}")
 def patch_report(day: date, body: ReportPatch, allowed: Allowed, db: Db):
     """내 보고서만 바뀌므로 보기 권한으로도 고칠 수 있다."""
-    if not allowed.roles():
-        raise HTTPException(403, "아직 초대받은 설비가 없습니다.")
     info = db.get(DayInfo, (allowed.user.id, day))
     if info is None:
         info = DayInfo(
@@ -748,16 +752,27 @@ def delete_log(log_id: str, allowed: Allowed, db: Db):
 # ───────── WPF 데이터 가져오기 ─────────
 
 
-def missing_photos(db: Session) -> list[str]:
-    return sorted(set(db.scalars(select(Photo.source_name).where(~Photo.stored))))
+def waiting_photos(user_id: str):
+    """내 설비로 가져온 기록 중 사진 파일이 아직 올라오지 않은 것"""
+    return (
+        select(Photo)
+        .join(Issue, Issue.id == Photo.issue_id)
+        .join(Unit, Unit.id == Issue.unit_id)
+        .join(Equipment, Equipment.id == Unit.equipment_id)
+        .where(~Photo.stored, Equipment.owner_id == user_id)
+    )
 
 
-@router.get("/import/photos", dependencies=OWNER_ONLY)
-def list_missing_photos(db: Db):
-    return missing_photos(db)
+def missing_photos(db: Session, user_id: str) -> list[str]:
+    return sorted({p.source_name for p in db.scalars(waiting_photos(user_id))})
 
 
-@router.post("/import/data", dependencies=OWNER_ONLY)
+@router.get("/import/photos")
+def list_missing_photos(user: CurrentUser, db: Db):
+    return missing_photos(db, user.id)
+
+
+@router.post("/import/data")
 def import_json(
     file: UploadFile,
     request: Request,
@@ -777,12 +792,12 @@ def import_json(
         db.rollback()
     else:
         db.commit()
-    return {**result, "missing_photos": missing_photos(db)}
+    return {**result, "missing_photos": missing_photos(db, user.id)}
 
 
-@router.post("/import/photos", dependencies=OWNER_ONLY)
-def import_photo(file: UploadFile, db: Db, name: Annotated[str, Query()]):
-    rows = db.scalars(select(Photo).where(~Photo.stored, Photo.source_name == name)).all()
+@router.post("/import/photos")
+def import_photo(file: UploadFile, user: CurrentUser, db: Db, name: Annotated[str, Query()]):
+    rows = db.scalars(waiting_photos(user.id).where(Photo.source_name == name)).all()
     for photo in rows:
         store_photo(db, photo.id, file)
         photo.stored = True

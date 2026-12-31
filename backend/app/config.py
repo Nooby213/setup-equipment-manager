@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     # HTTPS가 아닌 주소로 개발할 때만 false로 바꾼다.
     cookie_secure: bool = True
     session_days: int = 30
-    # 누구나 가입할 수 있는지. 가입해도 관리자가 초대하기 전에는 아무것도 볼 수 없다.
+    # 누구나 가입할 수 있는지. 다른 사람의 설비는 초대받아야 볼 수 있다.
     allow_signup: bool = True
     # 관리자가 한 명도 없을 때만 이 값으로 관리자 계정을 만든다.
     admin_username: str = ""

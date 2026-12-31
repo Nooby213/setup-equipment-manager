@@ -4,6 +4,8 @@ import { useBlocker, useSearchParams } from 'react-router';
 import {
   api,
   ApiError,
+  type Equipment,
+  equipmentLabel,
   equipmentsQuery,
   type Report,
   reportQuery,
@@ -265,7 +267,7 @@ function Inputs({ report }: { report: Report }) {
 
 function LogForm(props: {
   date: string;
-  equipments: { id: string; name: string }[];
+  equipments: Equipment[];
   log: WorkLog | null;
   onDone: () => void;
 }) {
@@ -300,7 +302,7 @@ function LogForm(props: {
           <select value={equipment} onChange={(e) => setEquipment(e.target.value)}>
             {equipments.map((e) => (
               <option key={e.id} value={e.id}>
-                {e.name}
+                {equipmentLabel(e)}
               </option>
             ))}
           </select>

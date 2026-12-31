@@ -1,4 +1,5 @@
 import io
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -56,12 +57,16 @@ def data(client, h, eq):
         "item_id": h.item(unit, "로봇")["id"],
         "log_id": client.post("/api/logs", json=log).json()["id"],
         "day": DAY,
-        "user_id": UUID,
+        "user_id": client.get("/api/me").json()["id"],
     }
 
 
 # 설비 하나에 딸리지 않은 주소. 아래 테스트에서 따로 확인한다.
 SHARED = {"/equipments", "/reports/{day}", "/notifications", "/notifications/seen"}
+MINE = {("POST", "/equipments"), ("GET", "/import/photos")} | {
+    ("POST", "/import/data"),
+    ("POST", "/import/photos"),
+}
 
 
 def bodies(data):
@@ -93,17 +98,17 @@ def bodies(data):
 
 def requests(data):
     """모든 데이터 주소를 실제로 있는 id로 부른다. 새 주소를 추가해도 자동으로 들어온다."""
-    json = bodies(data)
+    payloads = bodies(data)
     for route in [*api.router.routes, *members.router.routes]:
         if route.path in SHARED:
             continue
         for method in sorted(route.methods):
+            if (method, route.path) in MINE:
+                continue
             args = {}
-            if (method, route.path) in json:
-                args["json"] = json[method, route.path]
+            if (method, route.path) in payloads:
+                args["json"] = payloads[method, route.path]
             elif method in ("POST", "PUT") and ("file" in route.path or "photo" in route.path):
-                args["files"] = {"file": PNG}
-            elif route.path == "/import/data":
                 args["files"] = {"file": PNG}
             yield method, route.path, "/api" + route.path.format(**data), args
 
@@ -127,11 +132,9 @@ def test_outsider_cannot_reach_any_equipment_data(client, h, data, invited_elsew
 
 def test_viewer_reads_but_cannot_change(client, data):
     mate, _ = member(client, data["eq_id"], "viewer")
-    owner_only = ("/import", "/members/")
     for method, path, url, args in requests(data):
         r = mate.request(method, url, params={"name": "x"}, **args)
-        readable = method == "GET" and not path.startswith(owner_only[0])
-        ok = readable or path.endswith("/presence")
+        ok = method == "GET" or path.endswith("/presence")
         assert r.status_code == (200 if ok else 403), (method, path, r.status_code, r.text)
     assert "비밀 증상" in mate.get(f"/api/reports/{DAY}").json()["text"]
 
@@ -157,10 +160,84 @@ def test_editor_edits_only_invited_equipment(client, h, data):
     [hidden] = h.units(other, "1")
     assert mate.post("/api/units/delete", json={"ids": [unit, hidden]}).status_code == 404
     assert client.get(f"/api/units/{unit}").status_code == 200
-    # 설비를 만들고 지우는 일과 초대는 관리자만 한다.
-    assert mate.post("/api/equipments", json={"name": "새 설비"}).status_code == 403
+    # 설비 이름을 바꾸고 지우는 일과 초대는 설비를 만든 사람만 한다.
+    assert mate.patch(f"/api/equipments/{eq}", json={"name": "x"}).status_code == 403
     assert mate.delete(f"/api/equipments/{eq}").status_code == 403
-    assert mate.delete(f"/api/equipments/{eq}/members/{uid}").status_code == 403
+    assert invite(mate, eq, "tester").status_code == 403
+    role = {"role": "viewer"}
+    assert mate.patch(f"/api/equipments/{eq}/members/{uid}", json=role).status_code == 403
+
+
+def test_everyone_manages_their_own_equipment(client, h, eq):
+    mate, _ = join(client)
+    r = mate.post("/api/equipments", json={"name": "설비A"})  # 남의 설비와 이름이 같아도 된다
+    mine = r.json()["id"]
+    assert r.status_code == 201
+    assert mate.post("/api/equipments", json={"name": "설비a"}).status_code == 409
+    second = mate.post("/api/equipments", json={"name": "설비B"}).json()["id"]
+    assert mate.post(f"/api/equipments/{second}/move", json={"direction": -1}).is_success
+    # 관리자도 초대받지 않은 설비는 볼 수 없다.
+    assert client.get(f"/api/equipments/{mine}/template").status_code == 404
+    assert [e["id"] for e in client.get("/api/equipments").json()] == [eq]
+    assert invite(client, mine, "tester").status_code == 404
+    assert invite(client, eq).status_code == 201
+    # 내 설비가 먼저, 초대받은 설비가 뒤에 온다.
+    rows = [(e["name"], e["role"], e["owner"]) for e in mate.get("/api/equipments").json()]
+    assert rows == [
+        ("설비B", "owner", "동료"),
+        ("설비A", "owner", "동료"),
+        ("설비A", "viewer", "tester"),
+    ]
+    assert invite(mate, mine, "tester", "viewer").status_code == 201
+    assert len(client.get("/api/equipments").json()) == 2
+
+
+def test_import_goes_to_my_equipment(client, h, eq):
+    mate, _ = member(client, eq, "editor")
+    photo = {"Symptom": "알람", "Photos": ["a.jpg"], "OccurredOn": "2026-12-28T00:00:00"}
+    units = [{"Number": 1, "Items": [], "Issues": [photo]}]
+    data = {"Equipments": [{"Id": "1", "Name": "설비A", "Units": units}]}
+    r = mate.post("/api/import/data", files={"file": json.dumps(data).encode()})
+    assert r.status_code == 200 and r.json()["equipments"] == 1
+    assert client.get("/api/equipments").json()[0]["units"] == []
+    assert mate.get("/api/import/photos").json() == ["a.jpg"]
+    assert client.get("/api/import/photos").json() == []
+    r = client.post("/api/import/photos", params={"name": "a.jpg"}, files={"file": PNG})
+    assert r.json() == {"matched": 0}
+
+
+def test_member_can_leave(client, eq):
+    mate, uid = member(client, eq, "viewer")
+    assert mate.delete(f"/api/equipments/{eq}/members/{uid}").status_code == 204
+    assert mate.get("/api/equipments").json() == []
+
+
+def test_admin_manages_accounts_only(client, eq):
+    mate, uid = member(client, eq, "viewer")
+    mine = mate.post("/api/equipments", json={"name": "동료 설비"}).json()["id"]
+    invite(mate, mine, "tester")
+    rows = client.get("/api/users").json()
+    assert [(u["nickname"], u["role"], u["equipments"]) for u in rows] == [
+        ("tester", "admin", 1),
+        ("동료", None, 1),
+    ]
+    admin_id = rows[0]["id"]
+    url = f"/api/users/{uid}"
+    new = {"password": "temporary-pass"}
+    assert mate.get("/api/users").status_code == 403
+    assert mate.put(f"/api/users/{admin_id}/password", json=new).status_code == 403
+    assert mate.delete(f"/api/users/{admin_id}").status_code == 403
+    assert client.delete(f"/api/users/{admin_id}").status_code == 400
+    assert client.put(f"/api/users/{admin_id}/password", json=new).status_code == 400
+    assert client.put(f"{url}/password", json={"password": "short"}).status_code == 400
+    assert client.put(f"{url}/password", json=new).status_code == 204
+    assert mate.get("/api/me").status_code == 401
+    assert mate.post("/api/login", json={"username": "mate", **new}).status_code == 200
+    assert client.delete(url).status_code == 204
+    assert mate.get("/api/me").status_code == 401
+    assert [e["id"] for e in client.get("/api/equipments").json()] == [
+        eq
+    ]  # 초대받았던 설비도 사라진다
 
 
 def test_invite_defaults_to_editor_and_accepts_id(client, eq):
@@ -187,7 +264,7 @@ def test_invite_errors(client, eq):
     assert invite(client, eq, role="owner").status_code == 422
     assert invite(client, eq).status_code == 201
     assert invite(client, eq, "mate").status_code == 409
-    assert invite(client, eq, "tester").status_code == 409  # 관리자는 이미 모든 설비를 본다
+    assert invite(client, eq, "tester").status_code == 409  # 내 설비에 나를 초대
 
 
 def test_notification_until_seen(client, h, eq):
@@ -233,8 +310,6 @@ def test_report_edits_are_personal(client, data):
     assert r["start"] == "08:00" and not r["edited"] and "비밀 작업" in r["text"]
     assert mate.patch(url, json={"end": "20:00"}).json()["end"] == "20:00"
     assert client.get(url).json()["end"] == "17:00"
-    outsider, _ = join(client, "third", "셋째")
-    assert outsider.patch(url, json={"end": "20:00"}).status_code == 403
 
 
 @pytest.mark.parametrize(
@@ -269,7 +344,7 @@ def test_signup_can_be_closed(client):
     assert join(client)[1].status_code == 403
 
 
-def test_existing_account_becomes_owner(tmp_path, database_url):
+def test_existing_account_becomes_admin(tmp_path, database_url):
     """초대 기능이 없던 버전에서 만든 계정은 그대로 전체 권한을 갖는다."""
     from alembic import command
     from alembic.config import Config
@@ -286,7 +361,7 @@ def test_existing_account_becomes_owner(tmp_path, database_url):
     with engine.connect() as conn:
         rows = conn.execute(text("SELECT nickname, role FROM users")).all()
     engine.dispose()
-    assert rows == [("old", "owner")]
+    assert rows == [("old", "admin")]
 
 
 def test_admin_is_created_even_if_someone_signed_up_first(tmp_path, database_url):
@@ -296,7 +371,7 @@ def test_admin_is_created_even_if_someone_signed_up_first(tmp_path, database_url
     admin = {"admin_username": "boss", "admin_password": "correct-horse"}
     with TestClient(create_app(Settings(**base, **admin, cookie_secure=False))) as c:
         r = c.post("/api/login", json={"username": "boss", "password": "correct-horse"})
-        assert r.json()["role"] == "owner"
+        assert r.json()["role"] == "admin"
 
 
 def test_board_members_move_to_every_equipment(tmp_path, database_url):
@@ -320,16 +395,22 @@ def test_board_members_move_to_every_equipment(tmp_path, database_url):
                 )
             )
         conn.execute(text("INSERT INTO equipments (id, name, position) VALUES ('e', 'M2', 0)"))
+        conn.execute(
+            text(
+                "INSERT INTO units (id, equipment_id, number, updated_at) "
+                "VALUES ('u', 'e', 3, '2026-12-28 10:00:00')"
+            )
+        )
         conn.execute(text("INSERT INTO day_infos VALUES ('2026-12-28', '07:00', '19:00', '수정')"))
     migrate(engine)
     with engine.begin() as conn:
         found = conn.execute(text("SELECT user_id, role, seen FROM equipment_members"))
         assert [tuple(r) for r in found] == [("2", "viewer", True)]
         roles = conn.execute(text("SELECT role FROM users ORDER BY id")).scalars().all()
-        assert roles == ["owner", None, None]
+        assert roles == ["admin", None, None]
+        # 설비는 관리자의 것이 되고, 딸린 호기는 그대로 남는다.
+        assert conn.execute(text("SELECT owner_id FROM equipments")).scalars().all() == ["1"]
+        assert conn.execute(text("SELECT number FROM units")).scalars().all() == [3]
         days = conn.execute(text("SELECT user_id, start, edited_report FROM day_infos"))
         assert [tuple(r) for r in days] == [("1", "07:00", "수정")]
-        cfg.attributes["connection"] = conn
-        command.downgrade(cfg, "0003")
-        assert conn.execute(text("SELECT start FROM day_infos")).scalar() == "07:00"
     engine.dispose()
