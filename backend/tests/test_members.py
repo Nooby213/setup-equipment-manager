@@ -279,6 +279,21 @@ def test_notification_until_seen(client, h, eq):
     assert client.get("/api/notifications").json() == []
 
 
+def test_admin_can_appoint_and_dismiss_admins(client):
+    mate, r = join(client)
+    uid, my_id = r.json()["id"], client.get("/api/me").json()["id"]
+    url = f"/api/users/{uid}/admin"
+    assert mate.put(url, json={"admin": True}).status_code == 403
+    assert client.put(url, json={"admin": True}).status_code == 204
+    assert mate.get("/api/me").json()["role"] == "admin"
+    assert mate.get("/api/users").status_code == 200
+    # 자기 권한은 바꿀 수 없으므로 관리자가 항상 한 명은 남는다.
+    assert mate.put(url, json={"admin": False}).status_code == 400
+    assert client.put(f"/api/users/{my_id}/admin", json={"admin": False}).status_code == 400
+    assert client.put(url, json={"admin": False}).status_code == 204
+    assert mate.get("/api/users").status_code == 403
+
+
 def test_presence(client, h, eq, monkeypatch):
     now = [100.0]
     monkeypatch.setattr(members.time, "monotonic", lambda: now[0])
