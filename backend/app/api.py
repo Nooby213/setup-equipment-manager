@@ -103,6 +103,11 @@ def unit_view(db: Session, unit: Unit) -> dict:
     }
 
 
+def unit_changes(template: list[tree.Node], unit: Unit) -> tree.Changes:
+    recorded = {i.item_id for i in unit.issues if i.item_id}
+    return tree.compare(template, tree.build(unit.items), recorded)
+
+
 def template_view(db: Session, eq: Equipment) -> dict:
     db.flush()
     db.expire(eq)
@@ -111,7 +116,9 @@ def template_view(db: Session, eq: Equipment) -> dict:
         "id": eq.id,
         "name": eq.name,
         "items": [tree.node_view(n, set()) for n in nodes],
-        "missing": sum(tree.count_missing(nodes, tree.build(u.items)) for u in eq.units),
+        "outdated": sum(
+            bool(c.added or c.removed) for c in (unit_changes(nodes, u) for u in eq.units)
+        ),
         "unit_count": len(eq.units),
     }
 
@@ -257,19 +264,54 @@ def upload_template(eq_id: str, file: UploadFile, request: Request, db: Db):
     return {"source": source}
 
 
-@router.post("/equipments/{eq_id}/template/apply")
-def apply_template(eq_id: str, db: Db, now: Now):
-    """모든 호기에 없는 항목만 추가한다. 기존 항목과 체크, 문제 기록은 그대로 둔다."""
+@router.get("/equipments/{eq_id}/template/changes")
+def preview_template(eq_id: str, db: Db):
+    """템플릿을 반영하면 호기마다 무엇이 바뀌는지 미리 보여 준다."""
     eq = find(db, Equipment, eq_id)
     source = tree.build(eq.template)
-    added = 0
+    rows = []
     for unit in eq.units:
-        count = tree.add_missing(db, {"unit_id": unit.id}, source, tree.build(unit.items))
-        if count:
+        c = unit_changes(source, unit)
+        rows.append(
+            {
+                "id": unit.id,
+                "number": unit.number,
+                "added": c.added,
+                "removed": c.removed,
+                "kept": c.kept,
+                "reset": c.reset,
+            }
+        )
+    return rows
+
+
+class ApplyBody(BaseModel):
+    unit_ids: list[str]
+    # 템플릿에 없는 항목도 지울지. 체크나 문제 기록이 있는 항목은 어느 쪽이든 남긴다.
+    remove: bool
+
+
+@router.post("/equipments/{eq_id}/template/apply")
+def apply_template(eq_id: str, body: ApplyBody, db: Db, now: Now):
+    """고른 호기에 없는 항목을 추가하고, 원하면 템플릿에 없는 빈 항목을 지운다."""
+    eq = find(db, Equipment, eq_id)
+    source = tree.build(eq.template)
+    result = {"units": 0, "added": 0, "removed": 0}
+    for unit in eq.units:
+        if unit.id not in body.unit_ids:
+            continue
+        # 미리보기를 본 뒤 체크했을 수 있으므로 지울 항목은 지금 상태로 다시 정한다.
+        removed = unit_changes(source, unit).removed_ids if body.remove else []
+        added = tree.add_missing(db, {"unit_id": unit.id}, source, tree.build(unit.items))
+        if removed:
+            db.execute(delete(Item).where(Item.id.in_(removed)))
+        if added or removed:
             touch(unit, now)
-        added += count
+            result["units"] += 1
+        result["added"] += added
+        result["removed"] += len(removed)
     db.commit()
-    return {"added": added}
+    return result
 
 
 # ───────── 호기 ─────────
@@ -706,12 +748,24 @@ def list_missing_photos(db: Db):
 
 
 @router.post("/import/data")
-def import_json(file: UploadFile, request: Request, db: Db, now: Now):
+def import_json(
+    file: UploadFile,
+    request: Request,
+    db: Db,
+    now: Now,
+    mode: Literal["check", "keep", "replace"] = "keep",
+):
+    """mode: 결과만 미리 보기(check) / 내용이 다른 기존 템플릿을 두기(keep) / 바꾸기(replace)"""
     try:
-        result = import_data(db, file.file.read(), request.app.state.tz, now)
+        result = import_data(
+            db, file.file.read(), request.app.state.tz, now, replace=mode == "replace"
+        )
     except InvalidData as e:
         raise HTTPException(400, f"가져오지 못했습니다. {e}") from e
-    db.commit()
+    if mode == "check":
+        db.rollback()
+    else:
+        db.commit()
     return {**result, "missing_photos": missing_photos(db)}
 
 

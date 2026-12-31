@@ -1,6 +1,7 @@
 """WPF 버전의 data.json 가져오기와, 같은 형식으로 설비 하나의 템플릿만 주고받기.
 
-전체 가져오기는 이미 있는 템플릿과 호기(번호 기준)를 건드리지 않으므로 여러 번 실행해도 안전하다.
+전체 가져오기는 이미 있는 호기(번호 기준)를 건드리지 않고, 내용이 다른 템플릿은 replace일 때만
+바꾸므로 여러 번 실행해도 안전하다.
 사진 파일은 이름만 먼저 기록하고, 이후 /api/import/photos 로 하나씩 올린다.
 """
 
@@ -15,7 +16,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from .models import DayInfo, Equipment, Issue, Item, Photo, Unit, WorkLog
-from .tree import DOING, DONE, NONE, Node
+from .tree import DOING, DONE, NONE, Node, build
 
 MAX_DEPTH = 50
 
@@ -91,9 +92,11 @@ def _open(raw: bytes):
         raise InvalidData("data.json의 구조가 예상과 다릅니다.") from e
 
 
-def import_data(db: Session, raw: bytes, tz: ZoneInfo, now: datetime) -> dict:
+def import_data(
+    db: Session, raw: bytes, tz: ZoneInfo, now: datetime, replace: bool = False
+) -> dict:
     with _open(raw) as data:
-        return _import(db, data, tz, now)
+        return _import(db, data, tz, now, replace)
 
 
 def export_template(name: str, nodes: list[Node]) -> dict:
@@ -119,13 +122,28 @@ def import_template(db: Session, raw: bytes, eq: Equipment, tz: ZoneInfo) -> str
             if len(found) > 1:
                 raise InvalidData(f"파일에 '{eq.name}' 설비가 없습니다. ({', '.join(found)})")
             name = next(iter(found))
-        db.execute(delete(Item).where(Item.equipment_id == eq.id))
-        _items(db, found[name], {"equipment_id": eq.id}, tz, {})
-        db.execute(update(Item).where(Item.equipment_id == eq.id).values(state=NONE, state_at=None))
+        _set_template(db, eq, found[name], tz)
         return name
 
 
-def _import(db: Session, data: dict, tz: ZoneInfo, now: datetime) -> dict:
+def _set_template(db: Session, eq: Equipment, nodes: list, tz: ZoneInfo) -> None:
+    mine = Item.equipment_id == eq.id
+    db.execute(delete(Item).where(mine))
+    _items(db, nodes, {"equipment_id": eq.id}, tz, {})
+    db.execute(update(Item).where(mine).values(state=NONE, state_at=None))
+
+
+def _names(nodes: list[Node]) -> list:
+    return [(n.item.name, _names(n.children)) for n in nodes]
+
+
+def _file_names(nodes: list) -> list:
+    return [
+        (_get(n, "Name", str, "")[:200], _file_names(_get(n, "Children", list, []))) for n in nodes
+    ]
+
+
+def _import(db: Session, data: dict, tz: ZoneInfo, now: datetime, replace: bool) -> dict:
     result = {
         "equipments": 0,
         "templates": 0,
@@ -134,6 +152,8 @@ def _import(db: Session, data: dict, tz: ZoneInfo, now: datetime) -> dict:
         "logs": 0,
         "days": 0,
         "skipped_units": 0,
+        # 이미 있던 템플릿과 파일의 내용이 다른 설비 이름
+        "replaced_templates": [],
         "skipped_templates": [],
     }
     equipment_ids: dict[str, str] = {}
@@ -155,11 +175,14 @@ def _import(db: Session, data: dict, tz: ZoneInfo, now: datetime) -> dict:
             result["equipments"] += 1
         equipment_ids[src.get("Id")] = eq.id
         if template := _get(src, "Template", list, []):
-            if db.scalar(select(func.count()).where(Item.equipment_id == eq.id)):
-                result["skipped_templates"].append(eq.name)
-            else:
-                _items(db, template, {"equipment_id": eq.id}, tz, {})
+            current = build(db.scalars(select(Item).where(Item.equipment_id == eq.id)))
+            if not current:
+                _set_template(db, eq, template, tz)
                 result["templates"] += 1
+            elif _names(current) != _file_names(template):
+                if replace:
+                    _set_template(db, eq, template, tz)
+                result["replaced_templates" if replace else "skipped_templates"].append(eq.name)
 
         numbers = set(db.scalars(select(Unit.number).where(Unit.equipment_id == eq.id)))
         for u in _get(src, "Units", list, []):

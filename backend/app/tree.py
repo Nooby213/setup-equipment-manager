@@ -116,11 +116,48 @@ def add_missing(
     return added
 
 
-def count_missing(source: list[Node], target: list[Node]) -> int:
-    by_name = {n.item.name: n for n in reversed(target)}
-    total = 0
-    for src in source:
-        node = by_name.get(src.item.name)
-        total += node is None
-        total += count_missing(src.children, node.children if node else [])
-    return total
+@dataclass
+class Changes:
+    """템플릿을 호기에 반영하면 바뀌는 내용. 이름은 '프린터 > 얼라인'처럼 상위 항목까지 적는다."""
+
+    added: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    # 템플릿에는 없지만 체크나 문제 기록이 있어 남기는 항목
+    kept: list[str] = field(default_factory=list)
+    # 새 하위 항목이 생겨 체크가 풀리는 항목
+    reset: list[str] = field(default_factory=list)
+    removed_ids: list[str] = field(default_factory=list)
+
+
+def compare(source: list[Node], target: list[Node], recorded: set[str]) -> Changes:
+    """recorded는 문제 기록이 가리키는 항목 id. 하위까지 아무 기록이 없는 항목만 지울 수 있다."""
+    changes = Changes()
+
+    def visit(source: list[Node], target: list[Node], prefix: str) -> None:
+        # 이름이 같은 항목은 add_missing처럼 하나로 본다.
+        wanted: dict[str, list[Node]] = {}
+        for src in source:
+            wanted.setdefault(src.item.name, []).extend(src.children)
+        found: dict[str, Node] = {}
+        for node in target:
+            found.setdefault(node.item.name, node)
+        for name, children in wanted.items():
+            node = found.get(name)
+            if node is None:
+                changes.added.append(prefix + name)
+            elif children and not node.children and node.item.state != NONE:
+                changes.reset.append(prefix + name)
+            visit(children, node.children if node else [], f"{prefix}{name} > ")
+        for node in target:
+            if node.item.name in wanted:
+                continue
+            if any(n.item.id in recorded for n in node.walk()) or any(
+                leaf.state != NONE for leaf in node.leaves()
+            ):
+                changes.kept.append(prefix + node.item.name)
+            else:
+                changes.removed.append(prefix + node.item.name)
+                changes.removed_ids.append(node.item.id)
+
+    visit(source, target, "")
+    return changes

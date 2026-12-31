@@ -65,9 +65,9 @@ DATA = {
 }
 
 
-def send(client, data):
+def send(client, data, mode="keep"):
     raw = data if isinstance(data, bytes) else json.dumps(data).encode("utf-8-sig")
-    return client.post("/api/import/data", files={"file": ("data.json", raw)})
+    return client.post(f"/api/import/data?mode={mode}", files={"file": ("data.json", raw)})
 
 
 def test_import_and_rerun(client, h):
@@ -75,7 +75,7 @@ def test_import_and_rerun(client, h):
     assert r.pop("missing_photos") == ["a.jpg", "b.png"]
     assert r == {
         "equipments": 1, "templates": 1, "units": 1, "issues": 1, "logs": 1, "days": 2,
-        "skipped_units": 0, "skipped_templates": [],
+        "skipped_units": 0, "replaced_templates": [], "skipped_templates": [],
     }  # fmt: skip
     uid = client.get("/api/equipments").json()[0]["units"][0]["id"]
     unit = h.unit(uid)
@@ -96,7 +96,7 @@ def test_import_and_rerun(client, h):
 
     r = send(client, DATA).json()
     assert (r["units"], r["skipped_units"], r["logs"], r["days"]) == (0, 1, 0, 0)
-    assert (r["templates"], r["skipped_templates"]) == (0, ["설비A"])
+    assert (r["templates"], r["skipped_templates"]) == (0, [])
 
 
 def test_bad_files_change_nothing(client):
@@ -149,3 +149,24 @@ def test_template_file_round_trip(client, h, eq):
     for bad in (b"x", {"Equipments": [{"Name": "설비B"}]}, data, broken):
         assert upload(other, bad).status_code == 400, bad
     assert names(client.get(f"/api/equipments/{other}/template").json()["items"]) == before
+
+
+def test_import_asks_before_replacing_template(client, h, eq):
+    [unit] = h.units(eq, "1")
+    template = f"/api/equipments/{eq}/template"
+    before = names(client.get(template).json()["items"])
+
+    # 확인만 할 때는 아무것도 저장하지 않는다.
+    r = send(client, DATA, "check").json()
+    assert (r["skipped_templates"], r["units"]) == (["설비A"], 1)
+    assert len(client.get("/api/equipments").json()[0]["units"]) == 1
+
+    r = send(client, DATA, "keep").json()
+    assert (r["skipped_templates"], r["replaced_templates"]) == (["설비A"], [])
+    assert names(client.get(template).json()["items"]) == before
+
+    r = send(client, DATA, "replace").json()
+    assert (r["skipped_templates"], r["replaced_templates"]) == ([], ["설비A"])
+    assert names(client.get(template).json()["items"]) == [("로봇", [])]
+    assert names(h.unit(unit)["items"]) == before
+    assert send(client, DATA, "check").json()["skipped_templates"] == []
