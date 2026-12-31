@@ -59,9 +59,21 @@ export interface Template {
   id: string;
   name: string;
   items: ItemNode[];
-  /** 호기에 빠져 있는 템플릿 항목 수 */
-  missing: number;
+  /** 템플릿과 달라서 반영하면 바뀌는 호기 수 */
+  outdated: number;
   unit_count: number;
+}
+
+/** 템플릿을 반영하면 호기에서 바뀌는 항목 */
+export interface UnitChanges {
+  id: string;
+  number: number;
+  added: string[];
+  removed: string[];
+  /** 템플릿에는 없지만 체크나 문제 기록이 있어 남기는 항목 */
+  kept: string[];
+  /** 새 하위 항목이 생겨 체크가 풀리는 항목 */
+  reset: string[];
 }
 
 export interface WorkLog {

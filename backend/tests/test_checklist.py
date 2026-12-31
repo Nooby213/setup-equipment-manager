@@ -94,27 +94,56 @@ def test_move_item_to_any_position(h, eq, client):
     assert order() == ["프린터", "QC", "리본", "로봇"]
 
 
-def test_apply_template_adds_only_missing(h, eq, client):
-    [u] = h.units(eq, "1")
-    h.state(u, "로봇")
-    h.state(u, "프린터/얼라인")
-    template = client.get(f"/api/equipments/{eq}/template").json()
-    h.add("template", eq, "리본", template["items"][1]["id"])
-    view = h.add("template", eq, "QC")
-    printer, qc = view["items"][1]["id"], view["items"][2]["id"]
-    client.post(f"/api/items/{qc}/move", json={"before_id": printer})
-    client.delete(f"/api/items/{template['items'][0]['id']}")  # 삭제는 호기에 반영되지 않는다
-    assert client.get(f"/api/equipments/{eq}/template").json()["missing"] == 2
+def test_apply_template(h, eq, client):
+    a, b, c = h.units(eq, "1~3")
+    url = f"/api/equipments/{eq}/template"
+    h.state(a, "로봇")
+    h.state(a, "프린터/얼라인")
+    old = h.add("unit", a, "옛 항목, 기록 있음")
+    issue = {"item_id": old["items"][3]["id"], "occurred_on": "2026-12-28", "symptom": "알람"}
+    issue_id = "11111111-0000-0000-0000-000000000009"
+    assert client.put(f"/api/units/{a}/issues/{issue_id}", json=issue).status_code == 200
 
-    assert client.post(f"/api/equipments/{eq}/template/apply").json() == {"added": 2}
-    unit = h.unit(u)
+    items = client.get(url).json()["items"]
+    h.add("template", eq, "리본", items[1]["id"])
+    h.add("template", eq, "축", items[0]["id"])
+    view = h.add("template", eq, "QC")
+    client.post(f"/api/items/{view['items'][2]['id']}/move", json={"before_id": items[1]["id"]})
+    # 얼라인은 1호기에서 완료했으므로 남고, REWIND는 기록이 없으므로 지워진다.
+    for child in items[1]["children"]:
+        client.delete(f"/api/items/{child['id']}")
+    assert client.get(url).json()["outdated"] == 3
+
+    first = client.get(f"{url}/changes").json()[0]
+    assert (first["id"], first["number"]) == (a, 1)
+    assert first["added"] == ["로봇 > 축", "QC", "프린터 > 리본"]
+    assert first["removed"] == ["프린터 > REWIND", "옛 항목"]
+    assert first["kept"] == ["프린터 > 얼라인", "기록 있음"]
+    assert first["reset"] == ["로봇"]
+
+    r = client.post(f"{url}/apply", json={"unit_ids": [a], "remove": True})
+    assert r.json() == {"units": 1, "added": 3, "removed": 2}
+    unit = h.unit(a)
     assert names(unit["items"]) == [
+        ("로봇", [("축", [])]),
         ("QC", []),
-        ("로봇", []),
-        ("프린터", [("얼라인", []), ("REWIND", []), ("리본", [])]),
+        ("프린터", [("리본", []), ("얼라인", [])]),
+        ("기록 있음", []),
     ]
-    assert unit["done"] == 2
-    assert client.post(f"/api/equipments/{eq}/template/apply").json() == {"added": 0}
+    assert unit["done"] == 1
+    assert names(h.unit(b)["items"]) == [
+        ("로봇", []),
+        ("프린터", [("얼라인", []), ("REWIND", [])]),
+    ]
+
+    # 삭제를 고르지 않으면 추가만 한다.
+    r = client.post(f"{url}/apply", json={"unit_ids": [b], "remove": False})
+    assert r.json() == {"units": 1, "added": 3, "removed": 0}
+    assert h.item(b, "프린터/REWIND")
+    r = client.post(f"{url}/apply", json={"unit_ids": [a], "remove": True})
+    assert r.json() == {"units": 0, "added": 0, "removed": 0}
+    assert client.get(url).json()["outdated"] == 2
+    assert names(h.unit(c)["items"]) == [("로봇", []), ("프린터", [("얼라인", []), ("REWIND", [])])]
 
 
 def test_replace_template_from_unit(h, eq, client):

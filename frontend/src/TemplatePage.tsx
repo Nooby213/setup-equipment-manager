@@ -6,6 +6,7 @@ import {
   equipmentsQuery,
   fileForm,
   templateQuery,
+  type UnitChanges,
   useAction,
   useCanEdit,
 } from './api';
@@ -122,25 +123,11 @@ export function TemplatePage() {
 }
 
 function TemplateEditor({ eq, list }: { eq: Equipment; list: Equipment[] }) {
-  const ui = useUi();
   const template = useQuery(templateQuery(eq.id));
   const [importing, setImporting] = useState(false);
-  const apply = useAction(() =>
-    api<{ added: number }>('POST', `/equipments/${eq.id}/template/apply`),
-  );
+  const [applying, setApplying] = useState(false);
   const t = template.data;
   if (!t) return <p className="empty">{template.error?.message ?? '불러오는 중...'}</p>;
-
-  const onApply = async () => {
-    const message =
-      `${eq.name}의 모든 호기(${t.unit_count}대)에 없는 항목만 추가할까요?\n` +
-      '기존 체크와 문제 기록은 그대로 유지됩니다. 단, 완료한 항목 아래에 새 하위 항목이 생기면 그 항목은 미완료로 바뀝니다.';
-    if (!(await ui.confirm({ title: '호기에 반영', message, ok: '추가' }))) return;
-    apply.mutate(undefined, {
-      onSuccess: ({ added }) => ui.toast(`항목 ${added}개를 추가했습니다.`),
-      onError: ui.fail,
-    });
-  };
 
   return (
     <>
@@ -158,12 +145,18 @@ function TemplateEditor({ eq, list }: { eq: Equipment; list: Equipment[] }) {
                 내보내기
               </a>
             )}
-            <button type="button" className="btn small" disabled={!t.missing} onClick={onApply}>
-              호기에 반영{t.missing > 0 && ` (${t.missing})`}
+            <button
+              type="button"
+              className="btn small"
+              disabled={!t.outdated || !t.items.length}
+              onClick={() => setApplying(true)}
+            >
+              호기에 반영{t.outdated > 0 && ` (${t.outdated}대)`}
             </button>
           </>
         }
       />
+      {applying && <ApplyTemplate eq={eq} onClose={() => setApplying(false)} />}
       {importing && (
         <ImportTemplate
           eq={eq}
@@ -173,6 +166,117 @@ function TemplateEditor({ eq, list }: { eq: Equipment; list: Equipment[] }) {
         />
       )}
     </>
+  );
+}
+
+const CHANGE_TEXT = {
+  added: '추가',
+  removed: '삭제',
+  reset: '새 하위 항목이 생겨 체크가 풀림',
+  kept: '템플릿에 없지만 기록이 있어 남김',
+} as const;
+
+function ApplyTemplate({ eq, onClose }: { eq: Equipment; onClose: () => void }) {
+  const ui = useUi();
+  const path = `/equipments/${eq.id}/template`;
+  const changes = useQuery({
+    queryKey: ['template-changes', eq.id],
+    queryFn: () => api<UnitChanges[]>('GET', `${path}/changes`),
+    gcTime: 0,
+  });
+  const [remove, setRemove] = useState(true);
+  const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
+  const run = useAction((unit_ids: string[]) =>
+    api<{ units: number; added: number; removed: number }>('POST', `${path}/apply`, {
+      unit_ids,
+      remove,
+    }),
+  );
+  const units = changes.data?.map((u) => (remove ? u : { ...u, removed: [], kept: [] }));
+  const changed = units?.filter((u) => u.added.length + u.removed.length > 0) ?? [];
+  const same = units?.filter((u) => !changed.includes(u)) ?? [];
+  const chosen = changed.filter((u) => !skipped.has(u.id)).map((u) => u.id);
+  const toggle = (id: string) => {
+    const next = new Set(skipped);
+    if (!next.delete(id)) next.add(id);
+    setSkipped(next);
+  };
+  return (
+    <Modal onClose={onClose} label="호기에 반영">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          run.mutate(chosen, {
+            onSuccess: (r) => {
+              ui.toast(`호기 ${r.units}대에 항목 ${r.added}개 추가, ${r.removed}개 삭제했습니다.`);
+              onClose();
+            },
+          });
+        }}
+      >
+        <h2>{eq.name} 호기에 반영</h2>
+        <p className="muted">반영할 호기를 고르세요. 문제 기록은 바뀌지 않습니다.</p>
+        {!units && <p>{changes.error?.message ?? '불러오는 중...'}</p>}
+        <ul className="lines">
+          {changed.map((u) => (
+            <li key={u.id}>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={!skipped.has(u.id)}
+                  onChange={() => toggle(u.id)}
+                />
+                <b className="grow">{u.number}호기</b>
+                <span className="muted">
+                  추가 {u.added.length} · 삭제 {u.removed.length}
+                </span>
+              </label>
+              {u.reset.length > 0 && (
+                <p className="error">체크가 풀리는 항목이 {u.reset.length}개 있습니다.</p>
+              )}
+              <details>
+                <summary>바뀌는 항목 보기</summary>
+                {(['reset', 'removed', 'kept', 'added'] as const).map(
+                  (kind) =>
+                    u[kind].length > 0 && (
+                      <div key={kind}>
+                        <b>
+                          {CHANGE_TEXT[kind]} ({u[kind].length})
+                        </b>
+                        <ul>
+                          {u[kind].map((name, i) => (
+                            // oxlint-disable-next-line react/no-array-index-key -- 같은 이름이 있을 수 있다
+                            <li key={i}>{name}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ),
+                )}
+              </details>
+            </li>
+          ))}
+        </ul>
+        {same.length > 0 && (
+          <p className="muted">바뀔 내용 없음: {same.map((u) => `${u.number}호기`).join(', ')}</p>
+        )}
+        <label className="inline">
+          <input type="checkbox" checked={remove} onChange={(e) => setRemove(e.target.checked)} />
+          템플릿에 없는 항목 삭제
+        </label>
+        <p className="muted">체크나 문제 기록이 있는 항목은 삭제하지 않습니다.</p>
+        <p className="error" role="alert">
+          {run.error?.message}
+        </p>
+        <div className="actions stuck">
+          <button type="button" className="btn" onClick={onClose}>
+            취소
+          </button>
+          <button className="btn primary" disabled={!chosen.length || run.isPending}>
+            {chosen.length}대에 반영
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

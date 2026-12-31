@@ -3,7 +3,7 @@ import { type FormEvent, useState } from 'react';
 import { Link } from 'react-router';
 import { api, fileForm, membersQuery, meQuery, useAction, type User } from './api';
 import { Icon } from './icons';
-import { PageHead, Panel, useUi } from './ui';
+import { Modal, PageHead, Panel, useUi } from './ui';
 import { shrinkPhoto } from './util';
 
 interface ImportResult {
@@ -14,7 +14,9 @@ interface ImportResult {
   logs: number;
   days: number;
   skipped_units: number;
-  /** 이미 템플릿이 있어 바꾸지 않은 설비 이름 */
+  /** 기존 템플릿을 파일 내용으로 바꾼 설비 이름 */
+  replaced_templates: string[];
+  /** 파일과 내용이 다르지만 기존 템플릿을 그대로 둔 설비 이름 */
   skipped_templates: string[];
 }
 
@@ -189,9 +191,24 @@ function ImportData() {
     queryKey: ['missing-photos'],
     queryFn: () => api<string[]>('GET', '/import/photos'),
   });
-  const data = useAction((file: File) =>
-    api<ImportResult>('POST', '/import/data', fileForm(file, 'data.json')),
-  );
+  const [asking, setAsking] = useState<{ file: File; names: string[] } | null>(null);
+  const send = (file: File, mode: 'check' | 'keep' | 'replace') =>
+    api<ImportResult>('POST', `/import/data?mode=${mode}`, fileForm(file, 'data.json'));
+  const data = useAction(async (v: { file: File; mode?: 'keep' | 'replace' }) => {
+    if (!v.mode) {
+      // 이미 있는 템플릿이 바뀌는 파일이면 아무것도 저장하지 않고 먼저 물어본다.
+      const { skipped_templates: names } = await send(v.file, 'check');
+      if (names.length) {
+        setAsking({ file: v.file, names });
+        return null;
+      }
+    }
+    return send(v.file, v.mode ?? 'keep');
+  });
+  const answer = (mode: 'keep' | 'replace') => {
+    if (asking) data.mutate({ file: asking.file, mode }, { onError: ui.fail });
+    setAsking(null);
+  };
   const photos = useAction(async (files: File[]) => {
     const wanted = new Set(missing.data);
     const targets = files.filter((f) => wanted.has(f.name));
@@ -218,8 +235,8 @@ function ImportData() {
   return (
     <Panel icon="upload" title="기존 CheckBoard 데이터 가져오기">
       <p className="muted">
-        회사 PC의 %LocalAppData%\CheckBoard 폴더에 있는 data.json을 선택하세요. 이미 있는
-        템플릿과 호기는 건너뛰므로 여러 번 실행해도 됩니다.
+        회사 PC의 %LocalAppData%\CheckBoard 폴더에 있는 data.json을 선택하세요. 이미 있는 호기는
+        건너뛰고, 템플릿이 바뀌는 설비가 있으면 먼저 물어봅니다.
       </p>
       <label>
         1. data.json
@@ -229,7 +246,7 @@ function ImportData() {
           disabled={data.isPending}
           onChange={(e) => {
             const file = e.target.files?.[0];
-            if (file) data.mutate(file, { onError: ui.fail });
+            if (file) data.mutate({ file }, { onError: ui.fail });
             e.target.value = '';
           }}
         />
@@ -248,9 +265,38 @@ function ImportData() {
       )}
       {r && r.skipped_templates.length > 0 && (
         <p className="notice" role="status">
-          이미 템플릿이 있는 설비({r.skipped_templates.join(', ')})는 템플릿을 바꾸지 않았습니다.
-          바꾸려면 <Link to="/templates">템플릿</Link> 화면에서 설비를 고르고 가져오기를 누르세요.
+          {r.skipped_templates.join(', ')}의 템플릿은 바꾸지 않았습니다.
         </p>
+      )}
+      {r && r.replaced_templates.length > 0 && (
+        <p className="notice" role="status">
+          {r.replaced_templates.join(', ')}의 템플릿을 바꿨습니다. 기존 호기에도 적용하려면{' '}
+          <Link to="/templates">템플릿</Link> 화면에서 호기에 반영을 누르세요.
+        </p>
+      )}
+      {asking && (
+        <Modal onClose={() => setAsking(null)} label="템플릿이 바뀝니다">
+          <h2>템플릿이 바뀝니다</h2>
+          <p>
+            <b>{asking.names.join(', ')}</b>의 현재 템플릿이 파일 내용으로 모두 바뀌며 되돌릴 수
+            없습니다. 바꿔서 가져올까요?
+          </p>
+          <p className="muted">
+            기존 호기의 체크리스트와 문제 기록은 그대로입니다. 현재 템플릿을 남기려면 취소하고
+            템플릿 화면에서 먼저 내보내세요.
+          </p>
+          <div className="stack-actions">
+            <button type="button" className="btn danger" onClick={() => answer('replace')}>
+              바꿔서 가져오기
+            </button>
+            <button type="button" className="btn" onClick={() => answer('keep')}>
+              템플릿은 두고 나머지만 가져오기
+            </button>
+            <button type="button" className="btn" onClick={() => setAsking(null)}>
+              취소
+            </button>
+          </div>
+        </Modal>
       )}
       {left > 0 && (
         <label>
