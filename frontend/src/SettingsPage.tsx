@@ -44,17 +44,11 @@ export function SettingsPage() {
   const me = useQuery(meQuery).data;
   if (!me) return null;
   return (
-    <main className="page">
+    <main className="page narrow">
       <PageHead title="설정" sub="내 계정과 데이터를 관리합니다. 함께 볼 사람은 설비 셋업 화면에서 초대합니다." />
-      <div className="cols">
-        <div className="stack">
-          <Profile me={me} />
-        </div>
-        <div className="stack">
-          <Password />
-          <ImportData />
-        </div>
-      </div>
+      <Profile me={me} />
+      <Password />
+      <ImportData />
     </main>
   );
 }
