@@ -267,6 +267,9 @@ dialog::backdrop { background: #000a; }
 
 @media (max-width: 999.98px) {
   .avatar, .logout span { display: none; }
+  .member { flex-wrap: wrap; }
+  .member > .grow { min-width: 60%; }
+  .member > select { flex: 1; margin-left: 44px; }
   .view-list > :not(.units),
   .view-check > :not(.checklist),
   .view-form > :not(.issues),

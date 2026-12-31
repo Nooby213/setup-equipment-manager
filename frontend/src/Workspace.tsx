@@ -5,6 +5,7 @@ import {
   api,
   ApiError,
   type Equipment,
+  equipmentLabel,
   equipmentsQuery,
   type ItemNode,
   type Owner,
@@ -13,7 +14,6 @@ import {
   useAction,
   meQuery,
   useCanEdit,
-  useIsOwner,
 } from './api';
 import { IssueForm, IssueList } from './Issues';
 import { Icon } from './icons';
@@ -258,7 +258,6 @@ function UnitList(props: {
   const { list, eq, current } = props;
   const ui = useUi();
   const canEdit = useCanEdit(eq?.id);
-  const isOwner = useIsOwner();
   const me = useQuery(meQuery).data;
   const navigate = useNavigate();
   const [adding, setAdding] = useState<Owner | null>(null);
@@ -271,25 +270,15 @@ function UnitList(props: {
   );
   const del = useAction((ids: string[]) => api('POST', '/units/delete', { ids }));
 
-  if (!eq && !isOwner)
-    return (
-      <p className="empty">
-        아직 초대받은 설비가 없습니다.
-        <br />
-        관리자에게 아이디나 이름을 알려 주세요.
-        <br />
-        아이디 <b>{me?.username}</b> · 이름 <b>{me?.nickname}</b>
-        <br />
-        초대되면 위쪽 종 모양에 알림이 옵니다.
-      </p>
-    );
   if (!eq)
     return (
       <p className="empty">
-        등록된 설비가 없습니다.
+        아직 설비가 없습니다.
         <br />
-        <Link to="/templates">템플릿</Link>에서 설비를 추가하거나 <Link to="/settings">설정</Link>
-        에서 기존 데이터를 가져오세요.
+        <Link to="/templates">템플릿</Link>에서 내 설비를 추가하거나, 다른 사람의 설비에 초대받으면
+        여기에 보입니다.
+        <br />
+        초대받을 때는 아이디 <b>{me?.username}</b>, 이름 <b>{me?.nickname}</b> 중 하나를 알려 주세요.
       </p>
     );
 
@@ -346,7 +335,7 @@ function UnitList(props: {
         >
           {list.map((e) => (
             <option key={e.id} value={e.id}>
-              {e.name}
+              {equipmentLabel(e)}
             </option>
           ))}
         </select>

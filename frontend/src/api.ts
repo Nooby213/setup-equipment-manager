@@ -32,6 +32,8 @@ export interface Equipment {
   name: string;
   /** 이 설비에서 내 권한 */
   role: Role;
+  /** 설비를 만든 사람의 이름 */
+  owner: string;
   has_template: boolean;
   units: UnitSummary[];
 }
@@ -102,8 +104,8 @@ export interface User {
   id: string;
   username: string;
   nickname: string;
-  /** 관리자면 모든 설비를 본다. null이면 초대받은 설비만 본다. */
-  role: 'owner' | null;
+  /** 관리자는 계정을 관리한다. 설비 권한과는 상관없다. */
+  role: 'admin' | null;
 }
 
 export interface Member extends Omit<User, 'role'> {
@@ -112,6 +114,12 @@ export interface Member extends Omit<User, 'role'> {
   online: boolean;
   /** 보고 있는 호기 */
   unit_ids: string[];
+}
+
+/** 관리자가 보는 계정 */
+export interface Account extends User {
+  /** 만든 설비 수 */
+  equipments: number;
 }
 
 /** 설비에 초대받았다는 알림 */
@@ -187,7 +195,10 @@ export const meQuery = queryOptions({
   queryFn: () => api<User>('GET', '/me'),
   ...LIVE,
 });
-export const useIsOwner = () => useQuery(meQuery).data?.role === 'owner';
+export const accountsQuery = queryOptions({
+  queryKey: ['accounts'],
+  queryFn: () => api<Account[]>('GET', '/users'),
+});
 export const noticesQuery = queryOptions({
   queryKey: ['notices'],
   queryFn: () => api<Notice[]>('GET', '/notifications'),
@@ -208,6 +219,9 @@ export const equipmentsQuery = queryOptions({
   queryFn: () => api<Equipment[]>('GET', '/equipments'),
   ...LIVE,
 });
+/** 목록에 보이는 설비 이름. 초대받은 설비는 이름이 겹칠 수 있어 만든 사람을 같이 적는다. */
+export const equipmentLabel = (e: Equipment) =>
+  e.role === 'owner' ? e.name : `${e.name} (${e.owner}님)`;
 /** 이 설비를 바꿀 수 있는지. 서버도 같은 기준으로 막는다. */
 export function useCanEdit(equipmentId: string | undefined): boolean {
   const role = useQuery(equipmentsQuery).data?.find((e) => e.id === equipmentId)?.role;

@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, useState } from 'react';
 import { Link } from 'react-router';
-import { api, fileForm, meQuery, useAction, type User } from './api';
+import { type Account, accountsQuery, api, fileForm, meQuery, useAction, type User } from './api';
 import { Icon } from './icons';
 import { Modal, PageHead, Panel, useUi } from './ui';
 import { shrinkPhoto } from './util';
@@ -45,10 +45,11 @@ export function SettingsPage() {
   if (!me) return null;
   return (
     <main className="page narrow">
-      <PageHead title="설정" sub="내 계정을 관리합니다. 함께 볼 사람은 설비 셋업 화면에서 초대합니다." />
+      <PageHead title="설정" sub="내 계정과 데이터를 관리합니다. 함께 볼 사람은 설비 셋업 화면에서 초대합니다." />
       <Profile me={me} />
+      {me.role === 'admin' && <Accounts />}
       <Password />
-      {me.role === 'owner' && <ImportData />}
+      <ImportData />
     </main>
   );
 }
@@ -70,6 +71,86 @@ function Profile({ me }: { me: User }) {
           이름 변경
         </button>
       </div>
+    </Panel>
+  );
+}
+
+/** 관리자만 본다. 남의 설비 내용은 관리자에게도 보이지 않고 개수만 나온다. */
+function Accounts() {
+  const ui = useUi();
+  const accounts = useQuery(accountsQuery);
+  const reset = useAction((v: { id: string; password: string }) =>
+    api('PUT', `/users/${v.id}/password`, { password: v.password }),
+  );
+  const remove = useAction((id: string) => api('DELETE', `/users/${id}`));
+
+  const askPassword = async (a: Account) => {
+    const password = await ui.prompt({
+      title: `${a.nickname}님의 임시 비밀번호`,
+      ok: '바꾸기',
+      input: {
+        value: '',
+        label: '임시 비밀번호',
+        hint: '10자 이상. 이 사람은 모든 기기에서 로그아웃됩니다. 로그인한 뒤 직접 바꾸라고 알려 주세요.',
+      },
+    });
+    if (!password) return;
+    reset.mutate(
+      { id: a.id, password },
+      { onError: ui.fail, onSuccess: () => ui.toast('임시 비밀번호로 바꿨습니다.') },
+    );
+  };
+  const askDelete = async (a: Account) => {
+    const lost = a.equipments
+      ? `이 사람이 만든 설비 ${a.equipments}개와 그 안의 체크리스트, 문제 기록, 사진도 모두 삭제됩니다. 함께 보던 사람도 볼 수 없게 됩니다.`
+      : '이 사람이 만든 설비는 없습니다.';
+    const ok = await ui.confirm({
+      title: '계정 삭제',
+      message: `${a.nickname}(${a.username}) 계정을 삭제할까요? 되돌릴 수 없습니다.\n${lost}`,
+      ok: '삭제',
+      danger: true,
+    });
+    if (ok) remove.mutate(a.id, { onError: ui.fail });
+  };
+
+  return (
+    <Panel icon="users" title="계정 관리">
+      <p className="muted">관리자에게만 보입니다. 다른 사람의 설비는 초대받아야 볼 수 있습니다.</p>
+      <ul className="lines">
+        {accounts.data?.map((a) => (
+          <li key={a.id} className="row">
+            <span className="avatar" aria-hidden="true">
+              {a.nickname.slice(0, 1)}
+            </span>
+            <div className="grow">
+              <b>{a.nickname}</b> <span className="muted">{a.username}</span>
+              <div className="muted">설비 {a.equipments}개</div>
+            </div>
+            {a.role === 'admin' ? (
+              <span className="muted">관리자</span>
+            ) : (
+              <button
+                type="button"
+                className="tap more"
+                aria-label={`${a.nickname} 계정 메뉴`}
+                onClick={(e) =>
+                  ui.menu(
+                    a.nickname,
+                    [
+                      { text: '임시 비밀번호 지정', run: () => askPassword(a) },
+                      { text: '계정 삭제', danger: true, run: () => askDelete(a) },
+                    ],
+                    e.currentTarget.getBoundingClientRect(),
+                  )
+                }
+              >
+                ⋯
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {accounts.error && <p className="error">{accounts.error.message}</p>}
     </Panel>
   );
 }

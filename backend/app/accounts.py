@@ -1,4 +1,4 @@
-"""로그인, 가입과 내 계정"""
+"""로그인, 가입, 내 계정과 관리자의 계정 관리"""
 
 import secrets
 from datetime import datetime, timedelta
@@ -11,8 +11,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .auth import COOKIE, hash_token, set_password, verify_password
-from .deps import CurrentUser, Db, Now, current_user
-from .models import LoginSession, User
+from .deps import ADMIN, CurrentUser, Db, Now, admin_only, current_user
+from .models import Equipment, LoginSession, User
 
 Username = Annotated[
     str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9_.\-]{3,30}$")
@@ -21,6 +21,7 @@ Nickname = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 
 public = APIRouter()
 account = APIRouter(dependencies=[Depends(current_user)])
+admin = APIRouter(prefix="/users", dependencies=[Depends(admin_only)])
 # 가입 시도 전체를 하나로 세기 위한 이름. 아이디 규칙에 맞지 않아 실제 아이디와 겹치지 않는다.
 SIGNUP = "*signup*"
 
@@ -92,7 +93,7 @@ class Signup(BaseModel):
 
 @public.post("/signup", status_code=201)
 def signup(body: Signup, request: Request, response: Response, db: Db, now: Now):
-    """가입만으로는 아무 데이터도 볼 수 없다. 관리자가 설비에 초대해야 그 설비가 보인다."""
+    """가입하면 자기 설비를 만들 수 있다. 다른 사람의 설비는 초대받아야 보인다."""
     if not request.app.state.settings.allow_signup:
         raise HTTPException(403, "지금은 새로 가입할 수 없습니다. 관리자에게 문의하세요.")
     throttle = request.app.state.signup_throttle
@@ -155,4 +156,46 @@ def change_password(body: PasswordChange, request: Request, user: CurrentUser, d
     token_hash = hash_token(request.cookies[COOKIE])
     db.expire_all()
     db.add(LoginSession(token_hash=token_hash, user_id=user.id, expires_at=now + life))
+    db.commit()
+
+
+# ───────── 계정 관리 (관리자) ─────────
+# 관리자도 남의 설비 내용은 볼 수 없다. 여기서는 설비 개수만 알려 준다.
+
+
+@admin.get("")
+def list_users(db: Db):
+    owned = select(Equipment.owner_id, func.count().label("n")).group_by(Equipment.owner_id)
+    counts = {user_id: n for user_id, n in db.execute(owned)}
+    users = sorted(db.scalars(select(User)), key=lambda u: (u.role != ADMIN, u.nickname))
+    return [{**user_view(u), "equipments": counts.get(u.id, 0)} for u in users]
+
+
+def find_user(db: Session, user_id: str) -> User:
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(404, "없는 계정입니다.")
+    if user.role == ADMIN:
+        raise HTTPException(400, "관리자 계정은 여기서 바꿀 수 없습니다.")
+    return user
+
+
+class NewPassword(BaseModel):
+    password: str
+
+
+@admin.put("/{user_id}/password", status_code=204)
+def reset_password(user_id: str, body: NewPassword, db: Db):
+    """비밀번호를 잊은 사람에게 임시 비밀번호를 정해 준다. 모든 기기에서 로그아웃된다."""
+    try:
+        set_password(db, find_user(db, user_id).username, body.password)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    db.commit()
+
+
+@admin.delete("/{user_id}", status_code=204)
+def delete_user(user_id: str, db: Db):
+    # 이 사람이 만든 설비와 그 기록도 외래 키로 함께 삭제된다. 화면에서 먼저 알려 준다.
+    db.execute(delete(User).where(User.id == find_user(db, user_id).id))
     db.commit()

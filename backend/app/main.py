@@ -12,7 +12,7 @@ from . import accounts, api, members
 from .auth import LoginThrottle, set_password
 from .config import Settings
 from .db import make_engine, migrate
-from .deps import OWNER
+from .deps import ADMIN
 from .models import User
 
 MAX_BODY = 30 * 1024 * 1024
@@ -32,9 +32,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = make_engine(settings.db_url)
         migrate(engine)
         with Session(engine) as db, db.begin():
-            has_owner = db.scalar(select(func.count(User.id)).where(User.role == OWNER))
-            if settings.admin_username and not has_owner:
-                set_password(db, settings.admin_username, settings.admin_password).role = OWNER
+            has_admin = db.scalar(select(func.count(User.id)).where(User.role == ADMIN))
+            if settings.admin_username and not has_admin:
+                set_password(db, settings.admin_username, settings.admin_password).role = ADMIN
         app.state.engine = engine
         yield
         engine.dispose()
@@ -78,6 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(accounts.public, prefix="/api")
     app.include_router(accounts.account, prefix="/api")
+    app.include_router(accounts.admin, prefix="/api")
     app.include_router(members.router, prefix="/api")
     app.include_router(api.router, prefix="/api")
 
