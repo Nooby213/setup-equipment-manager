@@ -1,20 +1,21 @@
-"""WPF 버전의 data.json 가져오기.
+"""WPF 버전의 data.json 가져오기와, 같은 형식으로 설비 하나의 템플릿만 주고받기.
 
-이미 있는 설비(이름 기준)와 호기(번호 기준)는 건드리지 않으므로 여러 번 실행해도 안전하다.
+전체 가져오기는 이미 있는 템플릿과 호기(번호 기준)를 건드리지 않으므로 여러 번 실행해도 안전하다.
 사진 파일은 이름만 먼저 기록하고, 이후 /api/import/photos 로 하나씩 올린다.
 """
 
 import json
 import re
 import uuid
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from .models import DayInfo, Equipment, Issue, Item, Photo, Unit, WorkLog
-from .tree import DOING, DONE, NONE
+from .tree import DOING, DONE, NONE, Node
 
 MAX_DEPTH = 50
 
@@ -73,7 +74,9 @@ def _items(
         _items(db, children, owner, tz, ids, item.id, full + " > ", depth + 1)
 
 
-def import_data(db: Session, raw: bytes, tz: ZoneInfo, now: datetime) -> dict:
+@contextmanager
+def _open(raw: bytes):
+    """파일을 읽어 넘겨주고, 쓰는 도중 구조가 달라서 난 오류를 InvalidData로 바꾼다."""
     try:
         data = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
@@ -81,15 +84,58 @@ def import_data(db: Session, raw: bytes, tz: ZoneInfo, now: datetime) -> dict:
     if not isinstance(data, dict) or "Equipments" not in data:
         raise InvalidData("CheckBoard의 data.json 파일이 아닙니다.")
     try:
-        return _import(db, data, tz, now)
+        yield data
     except InvalidData:
         raise
     except (AttributeError, TypeError, KeyError, ValueError) as e:
         raise InvalidData("data.json의 구조가 예상과 다릅니다.") from e
 
 
+def import_data(db: Session, raw: bytes, tz: ZoneInfo, now: datetime) -> dict:
+    with _open(raw) as data:
+        return _import(db, data, tz, now)
+
+
+def export_template(name: str, nodes: list[Node]) -> dict:
+    def view(node: Node) -> dict:
+        return {"Name": node.item.name, "State": NONE, "Children": [view(c) for c in node.children]}
+
+    return {"Equipments": [{"Name": name, "Template": [view(n) for n in nodes]}]}
+
+
+def import_template(db: Session, raw: bytes, eq: Equipment, tz: ZoneInfo) -> str:
+    """설비의 템플릿을 파일에 있는 것으로 바꾸고, 파일에서 쓴 설비 이름을 돌려준다."""
+    with _open(raw) as data:
+        found = {
+            _get(src, "Name", str, "").strip(): template
+            for src in _get(data, "Equipments", list, [])
+            if (template := _get(src, "Template", list, []))
+        }
+        if not found:
+            raise InvalidData("파일에 템플릿이 있는 설비가 없습니다.")
+        # 이름이 같은 설비가 먼저다. 없으면 하나뿐일 때만 다른 설비의 템플릿을 쓴다.
+        name = next((n for n in found if n.lower() == eq.name.lower()), None)
+        if name is None:
+            if len(found) > 1:
+                raise InvalidData(f"파일에 '{eq.name}' 설비가 없습니다. ({', '.join(found)})")
+            name = next(iter(found))
+        db.execute(delete(Item).where(Item.equipment_id == eq.id))
+        _items(db, found[name], {"equipment_id": eq.id}, tz, {})
+        db.execute(update(Item).where(Item.equipment_id == eq.id).values(state=NONE, state_at=None))
+        return name
+
+
 def _import(db: Session, data: dict, tz: ZoneInfo, now: datetime) -> dict:
-    result = {"equipments": 0, "units": 0, "issues": 0, "logs": 0, "days": 0, "skipped_units": 0}
+    result = {
+        "equipments": 0,
+        "templates": 0,
+        "units": 0,
+        "issues": 0,
+        "logs": 0,
+        "days": 0,
+        "skipped_units": 0,
+        "skipped_templates": [],
+    }
     equipment_ids: dict[str, str] = {}
     existing = {e.name.lower(): e for e in db.scalars(select(Equipment))}
     position = db.scalar(select(func.max(Equipment.position)))
@@ -108,8 +154,12 @@ def _import(db: Session, data: dict, tz: ZoneInfo, now: datetime) -> dict:
             existing[name.lower()] = eq
             result["equipments"] += 1
         equipment_ids[src.get("Id")] = eq.id
-        if not db.scalar(select(func.count()).where(Item.equipment_id == eq.id)):
-            _items(db, _get(src, "Template", list, []), {"equipment_id": eq.id}, tz, {})
+        if template := _get(src, "Template", list, []):
+            if db.scalar(select(func.count()).where(Item.equipment_id == eq.id)):
+                result["skipped_templates"].append(eq.name)
+            else:
+                _items(db, template, {"equipment_id": eq.id}, tz, {})
+                result["templates"] += 1
 
         numbers = set(db.scalars(select(Unit.number).where(Unit.equipment_id == eq.id)))
         for u in _get(src, "Units", list, []):
