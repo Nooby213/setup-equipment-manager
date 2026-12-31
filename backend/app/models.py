@@ -7,6 +7,9 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 # 시각은 모두 설정된 시간대(기본 Asia/Seoul)의 현지 시각으로 저장한다.
 # 보고서가 '그날' 기준이라 날짜 비교를 단순하게 하기 위함이다.
 
+# 보고서의 기본 근무 시간
+DEFAULT_HOURS = ("08:00", "17:00")
+
 
 def new_id() -> str:
     return str(uuid.uuid4())
@@ -158,6 +161,6 @@ class DayInfo(Base):
         ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
     date: Mapped[date] = mapped_column(Date, primary_key=True)
-    start: Mapped[str] = mapped_column(String(5), default="08:00")
-    end: Mapped[str] = mapped_column(String(5), default="18:00")
+    start: Mapped[str] = mapped_column(String(5), default=DEFAULT_HOURS[0])
+    end: Mapped[str] = mapped_column(String(5), default=DEFAULT_HOURS[1])
     edited_report: Mapped[str | None] = mapped_column(Text)

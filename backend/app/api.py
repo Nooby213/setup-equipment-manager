@@ -13,6 +13,7 @@ from . import photos, tree
 from .deps import NOT_FOUND, Allowed, CurrentUser, Db, Now, current_user, owner_only
 from .importer import InvalidData, export_template, import_data, import_template
 from .models import (
+    DEFAULT_HOURS,
     DayInfo,
     Equipment,
     Issue,
@@ -651,8 +652,8 @@ def get_report(day: date, allowed: Allowed, db: Db):
     edited = info.edited_report if info else None
     return {
         "date": day,
-        "start": info.start if info else "08:00",
-        "end": info.end if info else "18:00",
+        "start": info.start if info else DEFAULT_HOURS[0],
+        "end": info.end if info else DEFAULT_HOURS[1],
         "edited": edited is not None,
         "text": edited if edited is not None else build_report(db, day, info, eq_ids),
         "logs": [
@@ -685,7 +686,9 @@ def patch_report(day: date, body: ReportPatch, allowed: Allowed, db: Db):
         raise HTTPException(403, "아직 초대받은 설비가 없습니다.")
     info = db.get(DayInfo, (allowed.user.id, day))
     if info is None:
-        info = DayInfo(user_id=allowed.user.id, date=day, start="08:00", end="18:00")
+        info = DayInfo(
+            user_id=allowed.user.id, date=day, start=DEFAULT_HOURS[0], end=DEFAULT_HOURS[1]
+        )
         db.add(info)
     if body.start:
         info.start = body.start

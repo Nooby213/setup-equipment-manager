@@ -25,7 +25,7 @@ def test_full_format(h, client, clock):
     save(client, ids[5], symptom="모니터 이상", action="케이블 교체하였으나\n똑같은 현상 발생")
     assert h.report() == "\n".join(
         [
-            "12/28(월) 08:00~18:00",
+            "12/28(월) 08:00~17:00",
             "1. LINE",
             "  > 프로그램 수정",
             "   : 문자열 비교 옵션 추가",
@@ -40,7 +40,7 @@ def test_full_format(h, client, clock):
 
 
 def test_empty_day(h, client):
-    assert h.report("2027-01-05") == "01/05(화) 08:00~18:00\n(기록된 작업이 없습니다)"
+    assert h.report("2027-01-05") == "01/05(화) 08:00~17:00\n(기록된 작업이 없습니다)"
 
 
 def test_partial_children_use_path(h, eq, clock):
@@ -75,7 +75,7 @@ def test_logs_without_unit_come_first(h, eq, client):
 def test_edited_report_is_kept_until_reset(h, eq, client):
     url = "/api/reports/2026-12-28"
     client.patch(url, json={"start": "09:00"})
-    assert h.report().startswith("12/28(월) 09:00~18:00")
+    assert h.report().startswith("12/28(월) 09:00~17:00")
     client.patch(url, json={"edited_report": "직접 수정"})
     log(client, eq, "추가 작업")
     client.patch(url, json={"end": "20:00"})

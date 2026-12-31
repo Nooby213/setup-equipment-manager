@@ -232,7 +232,7 @@ def test_report_edits_are_personal(client, data):
     r = mate.get(url).json()
     assert r["start"] == "08:00" and not r["edited"] and "비밀 작업" in r["text"]
     assert mate.patch(url, json={"end": "20:00"}).json()["end"] == "20:00"
-    assert client.get(url).json()["end"] == "18:00"
+    assert client.get(url).json()["end"] == "17:00"
     outsider, _ = join(client, "third", "셋째")
     assert outsider.patch(url, json={"end": "20:00"}).status_code == 403
 

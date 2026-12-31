@@ -220,7 +220,7 @@ def _import(
         start = _get(day, "Start", str, "08:00")[:5]
         end = _get(day, "End", str, "18:00")[:5]
         edited = _get(day, "EditedReport", str, None)
-        # WPF는 날짜를 보기만 해도 기본값을 저장하므로 의미 있는 날만 가져온다.
+        # WPF는 날짜를 보기만 해도 기본값(08:00~18:00)을 저장하므로 의미 있는 날만 가져온다.
         if db.get(DayInfo, (user_id, when)) or (start, end, edited) == ("08:00", "18:00", None):
             continue
         edited = edited.replace("\r\n", "\n") if edited is not None else None

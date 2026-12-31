@@ -6,7 +6,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from .models import DayInfo, Equipment, Issue, Item, Unit, WorkLog
+from .models import DEFAULT_HOURS, DayInfo, Equipment, Issue, Item, Unit, WorkLog
 from .ranges import format_numbers
 from .tree import DOING, DONE, Node, build
 
@@ -49,7 +49,7 @@ def issue_line(issue: Issue, day: date) -> str | None:
 
 def build_report(db: Session, day: date, info: DayInfo | None, eq_ids: Collection[str]) -> str:
     """eq_ids에 있는 설비만 넣는다."""
-    start, end = (info.start, info.end) if info else ("08:00", "18:00")
+    start, end = (info.start, info.end) if info else DEFAULT_HOURS
     out = [f"{day:%m/%d}({WEEKDAYS[day.weekday()]}) {start}~{end}"]
 
     logs = db.scalars(select(WorkLog).where(WorkLog.date == day).order_by(WorkLog.created_at)).all()
