@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, useState } from 'react';
+import { Link } from 'react-router';
 import { api, fileForm, membersQuery, meQuery, useAction, type User } from './api';
 import { Icon } from './icons';
 import { PageHead, Panel, useUi } from './ui';
@@ -7,11 +8,14 @@ import { shrinkPhoto } from './util';
 
 interface ImportResult {
   equipments: number;
+  templates: number;
   units: number;
   issues: number;
   logs: number;
   days: number;
   skipped_units: number;
+  /** 이미 템플릿이 있어 바꾸지 않은 설비 이름 */
+  skipped_templates: string[];
 }
 
 export function LogoutButton() {
@@ -214,8 +218,8 @@ function ImportData() {
   return (
     <Panel icon="upload" title="기존 CheckBoard 데이터 가져오기">
       <p className="muted">
-        회사 PC의 %LocalAppData%\CheckBoard 폴더에 있는 data.json을 선택하세요. 이미 있는 호기는
-        건너뛰므로 여러 번 실행해도 됩니다.
+        회사 PC의 %LocalAppData%\CheckBoard 폴더에 있는 data.json을 선택하세요. 이미 있는
+        템플릿과 호기는 건너뛰므로 여러 번 실행해도 됩니다.
       </p>
       <label>
         1. data.json
@@ -237,9 +241,15 @@ function ImportData() {
       )}
       {r && (
         <p className="notice" role="status">
-          설비 {r.equipments}개, 호기 {r.units}대, 문제 기록 {r.issues}건, 추가 작업 {r.logs}건,
-          날짜별 기록 {r.days}일을 가져왔습니다.
+          설비 {r.equipments}개, 템플릿 {r.templates}개, 호기 {r.units}대, 문제 기록 {r.issues}건,
+          추가 작업 {r.logs}건, 날짜별 기록 {r.days}일을 가져왔습니다.
           {r.skipped_units > 0 && ` 이미 있는 호기 ${r.skipped_units}대는 건너뛰었습니다.`}
+        </p>
+      )}
+      {r && r.skipped_templates.length > 0 && (
+        <p className="notice" role="status">
+          이미 템플릿이 있는 설비({r.skipped_templates.join(', ')})는 템플릿을 바꾸지 않았습니다.
+          바꾸려면 <Link to="/templates">템플릿</Link> 화면에서 설비를 고르고 가져오기를 누르세요.
         </p>
       )}
       {left > 0 && (

@@ -74,7 +74,8 @@ def test_import_and_rerun(client, h):
     r = send(client, DATA).json()
     assert r.pop("missing_photos") == ["a.jpg", "b.png"]
     assert r == {
-        "equipments": 1, "units": 1, "issues": 1, "logs": 1, "days": 2, "skipped_units": 0,
+        "equipments": 1, "templates": 1, "units": 1, "issues": 1, "logs": 1, "days": 2,
+        "skipped_units": 0, "skipped_templates": [],
     }  # fmt: skip
     uid = client.get("/api/equipments").json()[0]["units"][0]["id"]
     unit = h.unit(uid)
@@ -95,6 +96,7 @@ def test_import_and_rerun(client, h):
 
     r = send(client, DATA).json()
     assert (r["units"], r["skipped_units"], r["logs"], r["days"]) == (0, 1, 0, 0)
+    assert (r["templates"], r["skipped_templates"]) == (0, ["설비A"])
 
 
 def test_bad_files_change_nothing(client):
@@ -104,3 +106,46 @@ def test_bad_files_change_nothing(client):
     for data in (b"not json", {"a": 1}, [], broken, wrong_day, {"Equipments": [1]}):
         assert send(client, data).status_code == 400, data
     assert client.get("/api/equipments").json() == []
+
+
+def names(nodes):
+    return [(n["name"], names(n["children"])) for n in nodes]
+
+
+def test_template_file_round_trip(client, h, eq):
+    template = f"/api/equipments/{eq}/template"
+    [unit] = h.units(eq, "1")
+    before = names(client.get(template).json()["items"])
+    saved = client.get(f"{template}/file")
+    assert "%EC%84%A4%EB%B9%84A.template.json" in saved.headers["content-disposition"]
+
+    def upload(equipment, data):
+        raw = data if isinstance(data, bytes) else json.dumps(data).encode("utf-8-sig")
+        url = f"/api/equipments/{equipment}/template/file"
+        return client.post(url, files={"file": ("x.json", raw)})
+
+    # 이름이 같은 설비의 템플릿으로 바꾸고, 체크는 비우고, 호기는 그대로 둔다.
+    done = {"Name": "PC", "State": "Done", "StateAt": "2026-12-28T09:00:00"}
+    data = {
+        "Equipments": [
+            {"Name": "다른 설비", "Template": [{"Name": "X"}]},
+            {"Name": "설비a", "Template": [{"Name": "IO", "Children": [done]}]},
+            {"Name": "빈 설비"},
+        ]
+    }
+    assert upload(eq, data).json() == {"source": "설비a"}
+    view = client.get(template).json()
+    assert names(view["items"]) == [("IO", [("PC", [])])]
+    assert view["items"][0]["state"] == "None"
+    assert names(h.unit(unit)["items"]) == before
+
+    # 내보낸 파일은 다른 설비에도 가져올 수 있다.
+    other = h.equipment("설비B")
+    assert upload(other, saved.content).json() == {"source": "설비A"}
+    assert names(client.get(f"/api/equipments/{other}/template").json()["items"]) == before
+
+    # 잘못된 파일이면 지금 템플릿이 남아 있다.
+    broken = {"Equipments": [{"Name": "설비B", "Template": [{"Name": "a"}, 1]}]}
+    for bad in (b"x", {"Equipments": [{"Name": "설비B"}]}, data, broken):
+        assert upload(other, bad).status_code == 400, bad
+    assert names(client.get(f"/api/equipments/{other}/template").json()["items"]) == before

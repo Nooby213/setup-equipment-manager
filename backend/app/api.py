@@ -1,15 +1,17 @@
 import re
 from datetime import date, datetime
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from . import photos, tree
 from .deps import Db, Now, board_access
-from .importer import InvalidData, import_data
+from .importer import InvalidData, export_template, import_data, import_template
 from .models import (
     DayInfo,
     Equipment,
@@ -231,6 +233,28 @@ def replace_template(eq_id: str, body: SourceRef, db: Db):
     view = template_view(db, eq)
     db.commit()
     return view
+
+
+@router.get("/equipments/{eq_id}/template/file")
+def download_template(eq_id: str, db: Db):
+    eq = find(db, Equipment, eq_id)
+    name = quote(re.sub(r'[\\/:*?"<>|]', "_", eq.name) + ".template.json", safe="")
+    return JSONResponse(
+        export_template(eq.name, tree.build(eq.template)),
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{name}"},
+    )
+
+
+@router.post("/equipments/{eq_id}/template/file")
+def upload_template(eq_id: str, file: UploadFile, request: Request, db: Db):
+    """현재 템플릿을 파일의 템플릿으로 바꾼다. 기존 호기는 그대로 둔다."""
+    eq = find(db, Equipment, eq_id)
+    try:
+        source = import_template(db, file.file.read(), eq, request.app.state.tz)
+    except InvalidData as e:
+        raise HTTPException(400, f"가져오지 못했습니다. {e}") from e
+    db.commit()
+    return {"source": source}
 
 
 @router.post("/equipments/{eq_id}/template/apply")

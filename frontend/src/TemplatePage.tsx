@@ -1,6 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { api, type Equipment, equipmentsQuery, templateQuery, useAction, useCanEdit } from './api';
+import {
+  api,
+  type Equipment,
+  equipmentsQuery,
+  fileForm,
+  templateQuery,
+  useAction,
+  useCanEdit,
+} from './api';
 import { ItemTree } from './ItemTree';
 import { Modal, PageHead, useUi } from './ui';
 import { lastEquipment } from './util';
@@ -145,6 +153,11 @@ function TemplateEditor({ eq, list }: { eq: Equipment; list: Equipment[] }) {
             <button type="button" className="btn small" onClick={() => setImporting(true)}>
               가져오기
             </button>
+            {t.items.length > 0 && (
+              <a className="btn small" href={`/api/equipments/${eq.id}/template/file`} download>
+                내보내기
+              </a>
+            )}
             <button type="button" className="btn small" disabled={!t.missing} onClick={onApply}>
               호기에 반영{t.missing > 0 && ` (${t.missing})`}
             </button>
@@ -163,6 +176,9 @@ function TemplateEditor({ eq, list }: { eq: Equipment; list: Equipment[] }) {
   );
 }
 
+/** 가져올 구조로 호기나 다른 설비 대신 파일을 고른 상태 */
+const FILE = 'file';
+
 function ImportTemplate(props: {
   eq: Equipment;
   list: Equipment[];
@@ -176,31 +192,53 @@ function ImportTemplate(props: {
       : []),
     ...e.units.map((u) => ({ value: `unit:${u.id}`, label: `${e.name} ${u.number}호기` })),
   ]);
-  const [source, setSource] = useState(sources[0]?.value ?? '');
-  const run = useAction((body: unknown) => api('PUT', `/equipments/${eq.id}/template`, body));
+  const ui = useUi();
+  const [source, setSource] = useState(FILE);
+  const [file, setFile] = useState<File>();
+  const path = `/equipments/${eq.id}/template`;
+  const run = useAction(async () => {
+    if (source === FILE) {
+      const form = fileForm(file!, 'template.json');
+      return (await api<{ source: string }>('POST', `${path}/file`, form)).source;
+    }
+    const [type, id] = source.split(':');
+    await api('PUT', path, { type, id });
+    return sources.find((s) => s.value === source)?.label;
+  });
   return (
     <Modal onClose={props.onClose} label="템플릿 가져오기">
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          const [type, id] = source.split(':');
-          run.mutate({ type, id }, { onSuccess: props.onClose });
+          run.mutate(undefined, {
+            onSuccess: (from) => {
+              ui.toast(`${from}의 구조를 가져왔습니다.`);
+              props.onClose();
+            },
+          });
         }}
       >
         <h2>{eq.name} 템플릿 가져오기</h2>
-        {sources.length ? (
+        <label>
+          가져올 구조
+          <select value={source} onChange={(e) => setSource(e.target.value)}>
+            <option value={FILE}>파일 (.json)</option>
+            {sources.map((s) => (
+              <option key={s.value} value={s.value}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {source === FILE && (
           <label>
-            가져올 구조
-            <select value={source} onChange={(e) => setSource(e.target.value)}>
-              {sources.map((s) => (
-                <option key={s.value} value={s.value}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
+            내보내기로 저장한 파일이나 data.json
+            <input
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => setFile(e.target.files?.[0])}
+            />
           </label>
-        ) : (
-          <p>가져올 수 있는 호기나 템플릿이 없습니다.</p>
         )}
         {props.replacing && <p>현재 템플릿은 선택한 구조로 바뀝니다. 기존 호기는 그대로입니다.</p>}
         <p className="error" role="alert">
@@ -210,7 +248,7 @@ function ImportTemplate(props: {
           <button type="button" className="btn" onClick={props.onClose}>
             취소
           </button>
-          <button className="btn primary" disabled={!source || run.isPending}>
+          <button className="btn primary" disabled={(source === FILE && !file) || run.isPending}>
             {props.replacing ? '바꾸기' : '가져오기'}
           </button>
         </div>
