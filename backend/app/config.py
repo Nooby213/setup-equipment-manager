@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     # 관리자가 한 명도 없을 때만 이 값으로 관리자 계정을 만든다.
     admin_username: str = ""
     admin_password: str = ""
+    # Cloudflare Realtime의 TURN 키. 비워 두면 화면 공유를 직접 연결로만 한다.
+    turn_key_id: str = ""
+    turn_key_api_token: str = ""
 
     @property
     def db_url(self) -> str:

@@ -14,3 +14,7 @@ services:
         sync: false
       - key: ADMIN_PASSWORD # 10자 이상
         sync: false
+      - key: TURN_KEY_ID # 화면 공유 중계용 Cloudflare 키. 없어도 된다 (README 참고)
+        sync: false
+      - key: TURN_KEY_API_TOKEN
+        sync: false

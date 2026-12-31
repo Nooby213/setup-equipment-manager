@@ -59,6 +59,24 @@ npm run dev                     # http://localhost:5173
 python -m app.cli set-password <아이디>
 ```
 
+## 화면 공유
+
+**화면 공유** 메뉴에서 설비를 고르고 **내 화면 공유**를 누르면, 그 설비에 초대된 사람이 PC나 폰에서 볼 수 있습니다.
+보기 전용이고 원격 조작은 없습니다. 공유는 PC 브라우저에서만 시작할 수 있고, `보기만` 권한은 볼 수만 있습니다.
+
+영상은 브라우저끼리 직접 주고받으며(WebRTC) 서버와 DB를 거치거나 저장되지 않습니다. 한 화면은 5명까지 볼 수 있습니다.
+
+### Cloudflare 중계 (선택)
+
+회사망처럼 직접 연결이 안 되는 곳에서는 Cloudflare Realtime TURN이 영상을 중계합니다. 키가 없으면 직접 연결만 시도합니다.
+
+1. Cloudflare 대시보드에서 **Realtime > TURN Server**를 열고 TURN 키를 만듭니다.
+2. 키 ID와 API 토큰을 복사합니다. 토큰은 만들 때 한 번만 보입니다.
+3. Render의 **checkboard > Environment**에 `TURN_KEY_ID`와 `TURN_KEY_API_TOKEN`으로 넣고 저장합니다.
+
+매달 1,000GB까지 무료이고 그 뒤로는 1GB에 $0.05입니다. 보는 화면 아래에 `직접 연결`인지 `Cloudflare 중계`인지 표시됩니다.
+키는 서버에만 있고 브라우저에는 12시간짜리 임시 인증 정보만 보냅니다.
+
 ## 기존 WPF 데이터 가져오기
 
 설정 화면에서 `data.json`을 선택한 뒤 `photos` 폴더의 사진을 전부 선택합니다.
