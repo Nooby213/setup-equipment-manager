@@ -132,6 +132,16 @@ export interface Notice {
   seen: boolean;
 }
 
+/** 지금 공유 중인 PC 화면 */
+export interface Screen {
+  id: string;
+  equipment_id: string;
+  nickname: string;
+  started_at: string;
+  /** 이 기기에서 공유하는 화면 */
+  mine: boolean;
+}
+
 export interface Owner {
   type: 'unit' | 'template';
   id: string;
@@ -214,6 +224,11 @@ export const presenceQuery = (equipmentId: string, unitId: string) =>
     staleTime: 0,
   });
 
+export const screensQuery = queryOptions({
+  queryKey: ['screens'],
+  queryFn: () => api<Screen[]>('GET', '/screens'),
+  refetchInterval: 5_000,
+});
 export const equipmentsQuery = queryOptions({
   queryKey: ['equipments'],
   queryFn: () => api<Equipment[]>('GET', '/equipments'),

@@ -14,6 +14,7 @@ const PATHS = {
   alert: 'M12 4l9 16H3zM12 10v4M12 17v.5',
   grip: 'M9 6v.01M15 6v.01M9 12v.01M15 12v.01M9 18v.01M15 18v.01',
   bell: 'M6 16v-5a6 6 0 0112 0v5l1.5 2h-15zM10 21h4',
+  screen: 'M3 5h18v12H3zM9 21h6M12 17v4',
   check: 'M5 12.5l4.5 4.5L19 7.5',
 } as const;
 

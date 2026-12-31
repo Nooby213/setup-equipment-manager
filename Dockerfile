@@ -15,5 +15,5 @@ COPY backend/migrations ./migrations
 COPY --from=web /web/dist /srv/frontend/dist
 RUN useradd --system app && mkdir /srv/data && chown app /srv/data
 USER app
-# 로그인 실패 제한과 접속 표시가 메모리에 있으므로 프로세스는 하나만 띄운다.
+# 로그인 실패 제한과 접속 표시, 화면 공유 상태가 메모리에 있으므로 프로세스는 하나만 띄운다.
 CMD ["sh", "-c", "exec uvicorn app.main:create_app --factory --host 0.0.0.0 --port ${PORT:-8000}"]

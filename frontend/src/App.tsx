@@ -6,6 +6,7 @@ import { api, ApiError, connection, meQuery, type User } from './api';
 import { Icon } from './icons';
 import { NoticeBell } from './Members';
 import { ReportPage } from './ReportPage';
+import { ScreenPage, SharingBar } from './ScreenPage';
 import { LogoutButton, SettingsPage } from './SettingsPage';
 import { TemplatePage } from './TemplatePage';
 import { Workspace } from './Workspace';
@@ -20,6 +21,7 @@ const router = createBrowserRouter([
       { path: '/units/:unitId/issues/:issueId', element: <Workspace /> },
       { path: '/report', element: <ReportPage /> },
       { path: '/templates', element: <TemplatePage /> },
+      { path: '/screen', element: <ScreenPage /> },
       { path: '/members', element: <AccountsPage /> },
       { path: '/settings', element: <SettingsPage /> },
       { path: '*', element: <Navigate to="/" replace /> },
@@ -74,6 +76,10 @@ function Layout() {
           <Icon name="layers" />
           템플릿
         </NavLink>
+        <NavLink to="/screen">
+          <Icon name="screen" />
+          화면 공유
+        </NavLink>
         {me.role === 'admin' && (
           <NavLink to="/members">
             <Icon name="users" />
@@ -91,6 +97,7 @@ function Layout() {
             서버와 연결이 끊겼습니다. 연결되면 자동으로 다시 불러옵니다.
           </div>
         )}
+        <SharingBar />
         <Outlet />
       </div>
     </div>
